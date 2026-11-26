@@ -1,0 +1,195 @@
+"""Comprehensive unit & integration tests for the DSA SchedulerEngine and FastAPI API."""
+
+from fastapi.testclient import TestClient
+
+from app.engine.conflict_graph import ConflictGraph, SessionNode
+from app.engine.priority_queue import SchedulingPriorityQueue
+from app.engine.scheduler import SchedulerEngine
+from app.main import app
+from app.models import Batch, Faculty, Room, Subject, TimeSlot
+from app.presets import get_sunstone_preset
+
+
+def test_priority_queue_min_and_max_heap():
+    max_pq = SchedulingPriorityQueue[str](mode="max", key_fn=lambda x: len(x))
+    max_pq.heapify(["a", "abcd", "ab", "abcdef"])
+    assert max_pq.pop() == "abcdef"
+    assert max_pq.pop() == "abcd"
+    max_pq.push("abcde")
+    assert max_pq.pop() == "abcde"
+    assert max_pq.pop() == "ab"
+    assert max_pq.pop() == "a"
+
+    min_pq = SchedulingPriorityQueue[int](mode="min", key_fn=lambda x: float(x))
+    for val in [42, 7, 19, 3, 25]:
+        min_pq.push(val)
+    ordered = []
+    while min_pq:
+        ordered.append(min_pq.pop())
+    assert ordered == [3, 7, 19, 25, 42]
+
+
+def test_sunstone_preset_zero_conflicts_and_hard_constraints():
+    preset = get_sunstone_preset()
+    engine = SchedulerEngine(
+        faculty=preset["faculty"],
+        subjects=preset["subjects"],
+        batches=preset["batches"],
+        rooms=preset["rooms"],
+        slots=preset["slots"],
+        days=preset["days"],
+    )
+    entries, unscheduled, stats = engine.generate()
+
+    assert len(unscheduled) == 0, f"Unexpected unscheduled sessions: {unscheduled}"
+    assert stats.scheduled_count == stats.total_sessions
+    assert stats.conflict_score == 0
+    assert stats.constraints_satisfied.hard_constraints_satisfied == 7
+
+    room_map = {r.id: r for r in preset["rooms"]}
+    subj_map = {s.id: s for s in preset["subjects"]}
+    fac_map = {f.id: f for f in preset["faculty"]}
+    slot_map = {s.id: s for s in preset["slots"]}
+
+    for entry in entries:
+        subj = subj_map[entry.subject_id]
+        room = room_map[entry.room_id]
+        fac = fac_map[entry.faculty_id]
+        if subj.is_lab:
+            assert room.type == "Lab"
+            assert entry.duration_slots == 2
+            assert entry.end_slot_id is not None
+            s1 = slot_map[entry.slot_id]
+            s2 = slot_map[entry.end_slot_id]
+            assert not s1.is_break and not s2.is_break
+            assert s2.order == s1.order + 1
+        if fac.availability:
+            assert f"{entry.day}:{entry.slot_id}" in fac.availability
+
+
+def test_conflict_graph_dsatur_and_edges():
+    graph = ConflictGraph()
+    n1 = SessionNode(
+        session_id="s1", batch_id="b1", batch_name="B1", subject_id="sub1",
+        subject_code="C1", subject_name="DSA", faculty_id="f1", faculty_name="Prof A",
+        credits=4, duration_slots=1, is_lab=False, batch_size=50, occurrence_index=1, priority_score=20.0,
+    )
+    n2 = SessionNode(
+        session_id="s2", batch_id="b1", batch_name="B1", subject_id="sub2",
+        subject_code="C2", subject_name="Graph", faculty_id="f2", faculty_name="Prof B",
+        credits=3, duration_slots=1, is_lab=False, batch_size=50, occurrence_index=1, priority_score=15.0,
+    )
+    n3 = SessionNode(
+        session_id="s3", batch_id="b2", batch_name="B2", subject_id="sub3",
+        subject_code="C3", subject_name="Cloud", faculty_id="f1", faculty_name="Prof A",
+        credits=3, duration_slots=1, is_lab=False, batch_size=50, occurrence_index=1, priority_score=15.0,
+    )
+    for n in (n1, n2, n3):
+        graph.add_node(n)
+    graph.build_edges({"s1": {"r1"}, "s2": {"r1", "r2"}, "s3": {"r2"}})
+    assert graph.static_degree("s1") == 2
+    assert graph.edge_count == 2
+    assigned = {"s1": ("Mon", ("S1",))}
+    assert graph.saturation_degree("s2", assigned) == 1
+    assert graph.saturation_degree("s3", assigned) == 1
+
+
+def test_backtracking_tight_two_batch_puzzle():
+    days = ["Mon"]
+    slots = [
+        TimeSlot(id="S1", label="09-10", start_time="09:00", end_time="10:00", order=1),
+        TimeSlot(id="S2", label="10-11", start_time="10:00", end_time="11:00", order=2),
+        TimeSlot(id="S3", label="11-12", start_time="11:00", end_time="12:00", order=3),
+    ]
+    rooms = [
+        Room(id="r1", name="LH-1", capacity=60, type="Lecture Hall"),
+        Room(id="r-lab", name="Lab-1", capacity=60, type="Lab"),
+    ]
+    batches = [
+        Batch(id="b1", name="Batch 1", size=50),
+        Batch(id="b2", name="Batch 2", size=50),
+    ]
+    faculty = [
+        Faculty(id="f1", name="Prof One", availability=["Mon:S1", "Mon:S2", "Mon:S3"]),
+        Faculty(id="f2", name="Prof Two", availability=["Mon:S1", "Mon:S2"]),
+    ]
+    subjects = [
+        Subject(id="s1", code="C1", name="Lab Course", credits=2, hours_per_week=2, is_lab=True, batch_ids=["b1"], faculty_id="f1"),
+        Subject(id="s2", code="C2", name="B2 Theory", credits=1, hours_per_week=1, is_lab=False, batch_ids=["b2"], faculty_id="f2"),
+        Subject(id="s3", code="C3", name="B1 Theory", credits=1, hours_per_week=1, is_lab=False, batch_ids=["b1"], faculty_id="f2"),
+    ]
+    engine = SchedulerEngine(faculty=faculty, subjects=subjects, batches=batches, rooms=rooms, slots=slots, days=days)
+    entries, unscheduled, stats = engine.generate(use_backtracking=True)
+    assert len(unscheduled) == 0
+    assert stats.conflict_score == 0
+    assert len(entries) == 3
+
+
+def test_dnd_validate_move_and_substitution():
+    preset = get_sunstone_preset()
+    engine = SchedulerEngine(
+        faculty=preset["faculty"],
+        subjects=preset["subjects"],
+        batches=preset["batches"],
+        rooms=preset["rooms"],
+        slots=preset["slots"],
+        days=preset["days"],
+    )
+    entries, _, _ = engine.generate()
+    sample = entries[0]
+
+    # Pick another entry on a different slot with the SAME faculty or batch to trigger a conflict
+    conflict_target = next(
+        (
+            e
+            for e in entries[1:]
+            if (e.faculty_id == sample.faculty_id or e.batch_id == sample.batch_id)
+            and e.day != sample.day
+        ),
+        None,
+    )
+    assert conflict_target is not None
+    is_valid, reasons, slot_map = engine.validate_move(
+        entries=entries,
+        entry_id=sample.id,
+        target_day=conflict_target.day,
+        target_slot_id=conflict_target.slot_id,
+    )
+    assert is_valid is False
+    assert any("Conflict:" in r for r in reasons)
+    assert len(slot_map) > 0
+
+    # Emergency Leave / Smart Substitution
+    subs = engine.suggest_substitutes(
+        entries=entries,
+        faculty_id=sample.faculty_id,
+        day=sample.day,
+        slot_id=sample.slot_id,
+    )
+    assert len(subs) == 1
+    assert len(subs[0].candidates) >= 1
+    # Verify candidates are sorted descending by Priority Queue score
+    scores = [c.score for c in subs[0].candidates]
+    assert scores == sorted(scores, reverse=True)
+
+
+def test_fastapi_endpoints_end_to_end():
+    client = TestClient(app)
+    res_seed = client.post("/api/preset/sunstone?auto_generate=true")
+    assert res_seed.status_code == 200
+    data = res_seed.json()
+    assert data["seeded"] is True
+    assert data["stats"]["conflict_score"] == 0
+    assert len(data["entries"]) > 20
+
+    res_analytics = client.get("/api/analytics")
+    assert res_analytics.status_code == 200
+    akpis = res_analytics.json()["kpis"]
+    assert akpis["conflict_score"] == 0
+    assert akpis["total_batches"] == 4
+    assert akpis["active_faculty"] == 8
+
+    res_ics = client.get("/api/export/ics")
+    assert res_ics.status_code == 200
+    assert "BEGIN:VCALENDAR" in res_ics.text
+    assert "BEGIN:VEVENT" in res_ics.text

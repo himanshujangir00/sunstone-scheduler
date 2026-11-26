@@ -1,0 +1,19 @@
+# Dependencies & virtual environments
+node_modules/
+.packages/
+.venv/
+venv/
+
+# Python caches & SQLite runtime DB
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.db
+
+# Frontend build output
+dist/
+
+# Environment variables
+.env
+.env.*
+!.env.example
