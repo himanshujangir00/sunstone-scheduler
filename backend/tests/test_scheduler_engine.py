@@ -2,6 +2,7 @@
 
 from fastapi.testclient import TestClient
 
+from app.database import Database, normalize_database_url
 from app.engine.conflict_graph import ConflictGraph, SessionNode
 from app.engine.priority_queue import SchedulingPriorityQueue
 from app.engine.scheduler import SchedulerEngine
@@ -193,3 +194,44 @@ def test_fastapi_endpoints_end_to_end():
     assert res_ics.status_code == 200
     assert "BEGIN:VCALENDAR" in res_ics.text
     assert "BEGIN:VEVENT" in res_ics.text
+
+
+def test_database_url_normalization_and_sqlite_persistence(tmp_path):
+    # 1. Empty DATABASE_URL falls back to SQLite
+    url, args, backend = normalize_database_url(None, fallback_db_path=tmp_path / "local.db")
+    assert url.startswith("sqlite:///")
+    assert args == {"check_same_thread": False}
+    assert backend == "sqlite"
+
+    # 2. postgres:// is normalized to postgresql:// and Neon remote host gets sslmode=require
+    pg_url, pg_args, pg_backend = normalize_database_url(
+        "postgres://user:pass@ep-cool-rain-123.us-east-2.aws.neon.tech/neondb"
+    )
+    assert pg_url.startswith("postgresql://")
+    assert pg_args.get("sslmode") == "require"
+    assert pg_backend == "postgresql"
+
+    # 3. Existing sslmode in Neon URL is preserved without overriding
+    neon_url, neon_args, neon_backend = normalize_database_url(
+        "postgresql://user:pass@ep-cool-rain-123.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+    )
+    assert "sslmode=require" in neon_url
+    assert "sslmode" not in neon_args
+    assert neon_backend == "postgresql"
+
+    # 4. SQLAlchemy PostgreSQL engine initializes cleanly with psycopg2 driver
+    from sqlalchemy import create_engine
+    pg_engine = create_engine(pg_url, connect_args=pg_args, pool_pre_ping=True)
+    assert pg_engine.dialect.name == "postgresql"
+
+    # 5. Full CRUD persistence in SQLite fallback
+    local_db = Database(db_path=tmp_path / "test_timetable.db")
+    assert local_db.backend == "sqlite"
+    local_db.clear_all_and_seed(get_sunstone_preset())
+    assert len(local_db.list_batches()) == 4
+    assert len(local_db.list_faculty()) == 8
+    assert len(local_db.list_rooms()) == 6
+    local_db.upsert_batch(Batch(id="b-test", name="MCA Sem-1", program="MCA", semester=1, size=40))
+    assert any(b.id == "b-test" for b in local_db.list_batches())
+    local_db.delete_batch("b-test")
+    assert all(b.id != "b-test" for b in local_db.list_batches())

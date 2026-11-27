@@ -74,7 +74,11 @@ _ensure_initialized()
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "engine": "DSatur + PriorityQueue + Backtracking CSP"}
+    return {
+        "status": "ok",
+        "engine": "DSatur + PriorityQueue + Backtracking CSP",
+        "database": db.backend,
+    }
 
 
 @app.get("/api/state")
