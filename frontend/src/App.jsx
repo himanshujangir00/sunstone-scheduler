@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   AlertTriangle,
@@ -7,6 +7,8 @@ import {
   Shield,
   GraduationCap,
   QrCode,
+  Loader2,
+  CloudCog,
 } from "lucide-react";
 import { api } from "./api/client";
 import Sidebar from "./components/Sidebar";
@@ -20,6 +22,51 @@ import AlgorithmDrawer from "./components/AlgorithmDrawer";
 import StudentPortalView from "./components/StudentPortalView";
 import BatchQrModal from "./components/BatchQrModal";
 
+const CACHE_KEY = "sunstone_scheduler_cache_v1";
+
+const DEFAULT_STATE = {
+  days: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+  slots: [],
+  batches: [],
+  rooms: [],
+  faculty: [],
+  subjects: [],
+  entries: [],
+  conflict_score: 0,
+  last_stats: null,
+};
+
+function readCachedSnapshot() {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed?.state && Array.isArray(parsed.state.slots)) {
+      return parsed;
+    }
+  } catch {
+    // Ignore corrupted cache
+  }
+  return null;
+}
+
+function writeCachedSnapshot(stateData, analyticsData) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      CACHE_KEY,
+      JSON.stringify({
+        state: stateData,
+        analytics: analyticsData,
+        cachedAt: Date.now(),
+      })
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 function getInitialUrlParams() {
   if (typeof window === "undefined") {
     return { mode: "admin", batchId: "" };
@@ -32,22 +79,22 @@ function getInitialUrlParams() {
 
 export default function App() {
   const initialParams = getInitialUrlParams();
+  const initialCacheRef = useRef(readCachedSnapshot());
 
   const [portalMode, setPortalMode] = useState(initialParams.mode);
   const [studentBatchId, setStudentBatchId] = useState(initialParams.batchId);
   const [activeTab, setActiveTab] = useState("dashboard");
-  const [state, setState] = useState({
-    days: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
-    slots: [],
-    batches: [],
-    rooms: [],
-    faculty: [],
-    subjects: [],
-    entries: [],
-    conflict_score: 0,
-    last_stats: null,
-  });
-  const [analytics, setAnalytics] = useState(null);
+  const [state, setState] = useState(
+    () => initialCacheRef.current?.state || DEFAULT_STATE
+  );
+  const [analytics, setAnalytics] = useState(
+    () => initialCacheRef.current?.analytics || null
+  );
+  const [hasCachedData, setHasCachedData] = useState(
+    () => Boolean(initialCacheRef.current?.state?.batches?.length)
+  );
+  const [isSyncing, setIsSyncing] = useState(true);
+  const [isWakingUp, setIsWakingUp] = useState(false);
   const [unscheduled, setUnscheduled] = useState([]);
   const [algoDrawerOpen, setAlgoDrawerOpen] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
@@ -64,18 +111,43 @@ export default function App() {
   }, []);
 
   const refreshAll = useCallback(async () => {
+    setIsSyncing(true);
+    setBackendError("");
+    const wakeTimer = setTimeout(() => {
+      setIsWakingUp(true);
+    }, 2000);
+
     try {
-      const [fullState, analyticsData] = await Promise.all([
-        api.getState(),
-        api.getAnalytics(),
-      ]);
+      let fullState;
+      let analyticsData;
+      try {
+        const boot = await api.getBootstrap();
+        fullState = boot.state;
+        analyticsData = boot.analytics;
+      } catch (bootErr) {
+        // Fallback if backend only exposes /state and /analytics
+        if (String(bootErr?.message || "").includes("404")) {
+          const [s, a] = await Promise.all([api.getState(), api.getAnalytics()]);
+          fullState = s;
+          analyticsData = a;
+        } else {
+          throw bootErr;
+        }
+      }
+
       setState(fullState);
       setAnalytics(analyticsData);
+      setHasCachedData(true);
+      writeCachedSnapshot(fullState, analyticsData);
       setBackendError("");
     } catch (err) {
       setBackendError(
         err.message || "Unable to connect to FastAPI backend on port 8000."
       );
+    } finally {
+      clearTimeout(wakeTimer);
+      setIsSyncing(false);
+      setIsWakingUp(false);
     }
   }, []);
 
@@ -190,6 +262,12 @@ export default function App() {
                 >
                   {isStudentMode ? "Read-Only Portal" : "Full Control"}
                 </span>
+                {isSyncing && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-semibold">
+                    <Loader2 className="w-3 h-3 animate-spin text-sunstone-gold-hover" />
+                    {isWakingUp ? "Waking Server..." : "Syncing..."}
+                  </span>
+                )}
               </div>
               <p className="text-[11px] text-slate-500">
                 {isStudentMode
@@ -239,13 +317,29 @@ export default function App() {
           </div>
         </header>
 
+        {/* Cold-Start Wake-Up Banner (non-blocking while cached or initial UI shows) */}
+        {isSyncing && isWakingUp && (
+          <div className="bg-amber-50 border-b border-amber-200 text-amber-950 px-6 py-2.5 text-xs font-medium flex flex-wrap items-center justify-between gap-3">
+            <span className="flex items-center gap-2">
+              <CloudCog className="w-4 h-4 text-sunstone-gold-hover animate-pulse shrink-0" />
+              <span>
+                <strong>Waking up backend server</strong> (first load on free tier can take ~30–50s)...
+                {hasCachedData
+                  ? " Showing cached timetable while syncing live data."
+                  : " Fetching campus timetable and resources."}
+              </span>
+            </span>
+            <Loader2 className="w-4 h-4 animate-spin text-sunstone-gold-hover shrink-0" />
+          </div>
+        )}
+
         {/* Backend connection alert if offline */}
-        {backendError && (
+        {backendError && !isSyncing && (
           <div className="bg-rose-600 text-white px-6 py-2.5 text-xs font-medium flex items-center justify-between gap-4">
             <span className="flex items-center gap-2">
               <WifiOff className="w-4 h-4 shrink-0" />
-              Backend API unreachable ({backendError}). Start FastAPI on{" "}
-              <code className="bg-rose-800 px-1.5 py-0.5 rounded">127.0.0.1:8000</code>.
+              Backend API unreachable ({backendError}).
+              {hasCachedData ? " Showing last cached timetable." : ""}
             </span>
             <button
               onClick={refreshAll}

@@ -9,10 +9,27 @@ async function request(path, options = {}) {
     ...(options.headers || {}),
   };
 
-  const res = await fetch(`${BASE_URL}${path}`, {
-    ...options,
-    headers,
-  });
+  const timeoutMs = options.timeoutMs ?? 65000;
+  const controller = !options.signal ? new AbortController() : null;
+  const timer = controller
+    ? setTimeout(() => controller.abort(), timeoutMs)
+    : null;
+
+  let res;
+  try {
+    res = await fetch(`${BASE_URL}${path}`, {
+      ...options,
+      headers,
+      signal: options.signal || controller?.signal,
+    });
+  } catch (err) {
+    if (err?.name === "AbortError") {
+      throw new Error("Backend request timed out while waking up. Please retry.");
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
@@ -40,6 +57,7 @@ async function request(path, options = {}) {
 
 export const api = {
   getHealth: () => request("/health"),
+  getBootstrap: () => request("/bootstrap"),
   getState: () => request("/state"),
   getAnalytics: () => request("/analytics"),
 

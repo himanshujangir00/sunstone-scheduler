@@ -76,6 +76,110 @@ def _ensure_initialized() -> None:
 _ensure_initialized()
 
 
+def _compute_bootstrap_payload() -> dict:
+    """Gather full campus state and analytics in a single DB read pass."""
+    days = db.get_days()
+    all_slots = db.list_slots()
+    teaching_slots = [s for s in all_slots if not s.is_break]
+    batches = db.list_batches()
+    rooms = db.list_rooms()
+    faculty = db.list_faculty()
+    subjects = db.list_subjects()
+    entries = db.list_entries()
+    last_stats = db.get_last_stats()
+
+    engine = SchedulerEngine(
+        faculty=faculty,
+        subjects=subjects,
+        batches=batches,
+        rooms=rooms,
+        slots=all_slots,
+        days=days,
+    )
+    conflict_score, constraint_summary = engine.audit_schedule(entries)
+
+    total_room_slot_capacity = max(1, len(rooms) * len(days) * len(teaching_slots))
+    occupied_room_slots = sum(e.duration_slots for e in entries)
+    room_utilization_pct = round(
+        (occupied_room_slots / total_room_slot_capacity) * 100, 1
+    )
+
+    fac_hours: dict[str, int] = {f.id: 0 for f in faculty}
+    for e in entries:
+        fac_hours[e.faculty_id] = fac_hours.get(e.faculty_id, 0) + e.duration_slots
+
+    faculty_workload = [
+        {
+            "faculty_id": f.id,
+            "name": f.name,
+            "department": f.department,
+            "assigned_hours": fac_hours.get(f.id, 0),
+            "max_hours": f.max_hours_per_week,
+            "utilization_pct": round(
+                (fac_hours.get(f.id, 0) / max(1, f.max_hours_per_week)) * 100, 1
+            ),
+            "is_visiting": f.is_visiting,
+        }
+        for f in faculty
+    ]
+
+    total_slots_per_day = max(1, len(teaching_slots))
+    room_heatmap = []
+    for r in rooms:
+        day_counts = {d: 0 for d in days}
+        for e in entries:
+            if e.room_id == r.id and e.day in day_counts:
+                day_counts[e.day] += e.duration_slots
+        total_r = sum(day_counts.values())
+        room_heatmap.append(
+            {
+                "room_id": r.id,
+                "room_name": r.name,
+                "room_type": r.type,
+                "capacity": r.capacity,
+                "total_hours": total_r,
+                "utilization_pct": round(
+                    (total_r / max(1, len(days) * total_slots_per_day)) * 100, 1
+                ),
+                "by_day": {
+                    d: {
+                        "hours": day_counts[d],
+                        "pct": round((day_counts[d] / total_slots_per_day) * 100, 0),
+                    }
+                    for d in days
+                },
+            }
+        )
+
+    return {
+        "state": {
+            "days": days,
+            "slots": all_slots,
+            "batches": batches,
+            "rooms": rooms,
+            "faculty": faculty,
+            "subjects": subjects,
+            "entries": entries,
+            "conflict_score": conflict_score,
+            "constraint_summary": constraint_summary,
+            "last_stats": last_stats,
+        },
+        "analytics": {
+            "kpis": {
+                "total_batches": len(batches),
+                "active_faculty": len(faculty),
+                "total_rooms": len(rooms),
+                "total_scheduled_hours": occupied_room_slots,
+                "room_utilization_pct": room_utilization_pct,
+                "conflict_score": conflict_score,
+            },
+            "faculty_workload": faculty_workload,
+            "room_heatmap": room_heatmap,
+            "constraint_summary": constraint_summary,
+        },
+    }
+
+
 @app.get("/api/health")
 def health():
     return {
@@ -85,24 +189,16 @@ def health():
     }
 
 
+@app.get("/api/bootstrap")
+def get_bootstrap():
+    """Single lightweight endpoint returning initial resources, timetable, and analytics."""
+    return _compute_bootstrap_payload()
+
+
 @app.get("/api/state")
 def get_full_state():
     """Return all campus resources, current timetable entries, and last solver stats."""
-    entries = db.list_entries()
-    engine = _build_engine()
-    conflict_score, summary = engine.audit_schedule(entries)
-    return {
-        "days": db.get_days(),
-        "slots": db.list_slots(),
-        "batches": db.list_batches(),
-        "rooms": db.list_rooms(),
-        "faculty": db.list_faculty(),
-        "subjects": db.list_subjects(),
-        "entries": entries,
-        "conflict_score": conflict_score,
-        "constraint_summary": summary,
-        "last_stats": db.get_last_stats(),
-    }
+    return _compute_bootstrap_payload()["state"]
 
 
 @app.post("/api/preset/sunstone")
@@ -699,76 +795,7 @@ def assign_substitute(req: AssignSubstituteRequest):
 @app.get("/api/analytics")
 def get_analytics():
     """Compute KPI cards, faculty workload distribution, and room occupancy heatmap."""
-    batches = db.list_batches()
-    faculty = db.list_faculty()
-    rooms = db.list_rooms()
-    slots = [s for s in db.list_slots() if not s.is_break]
-    days = db.get_days()
-    entries = db.list_entries()
-    engine = _build_engine()
-    conflict_score, constraint_summary = engine.audit_schedule(entries)
-
-    total_room_slot_capacity = max(1, len(rooms) * len(days) * len(slots))
-    occupied_room_slots = sum(e.duration_slots for e in entries)
-    room_utilization_pct = round((occupied_room_slots / total_room_slot_capacity) * 100, 1)
-
-    fac_hours: dict[str, int] = {f.id: 0 for f in faculty}
-    for e in entries:
-        fac_hours[e.faculty_id] = fac_hours.get(e.faculty_id, 0) + e.duration_slots
-
-    faculty_workload = [
-        {
-            "faculty_id": f.id,
-            "name": f.name,
-            "department": f.department,
-            "assigned_hours": fac_hours.get(f.id, 0),
-            "max_hours": f.max_hours_per_week,
-            "utilization_pct": round((fac_hours.get(f.id, 0) / max(1, f.max_hours_per_week)) * 100, 1),
-            "is_visiting": f.is_visiting,
-        }
-        for f in faculty
-    ]
-
-    # Room Occupancy Heatmap: room x day count & percentage
-    total_slots_per_day = max(1, len(slots))
-    room_heatmap = []
-    for r in rooms:
-        day_counts = {d: 0 for d in days}
-        for e in entries:
-            if e.room_id == r.id and e.day in day_counts:
-                day_counts[e.day] += e.duration_slots
-        total_r = sum(day_counts.values())
-        room_heatmap.append(
-            {
-                "room_id": r.id,
-                "room_name": r.name,
-                "room_type": r.type,
-                "capacity": r.capacity,
-                "total_hours": total_r,
-                "utilization_pct": round((total_r / max(1, len(days) * total_slots_per_day)) * 100, 1),
-                "by_day": {
-                    d: {
-                        "hours": day_counts[d],
-                        "pct": round((day_counts[d] / total_slots_per_day) * 100, 0),
-                    }
-                    for d in days
-                },
-            }
-        )
-
-    return {
-        "kpis": {
-            "total_batches": len(batches),
-            "active_faculty": len(faculty),
-            "total_rooms": len(rooms),
-            "total_scheduled_hours": occupied_room_slots,
-            "room_utilization_pct": room_utilization_pct,
-            "conflict_score": conflict_score,
-        },
-        "faculty_workload": faculty_workload,
-        "room_heatmap": room_heatmap,
-        "constraint_summary": constraint_summary,
-    }
+    return _compute_bootstrap_payload()["analytics"]
 
 
 @app.get("/api/export/ics", response_class=PlainTextResponse)

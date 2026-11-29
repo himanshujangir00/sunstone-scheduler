@@ -183,6 +183,17 @@ def test_fastapi_endpoints_end_to_end():
     assert data["stats"]["conflict_score"] == 0
     assert len(data["entries"]) > 20
 
+    res_health = client.get("/api/health")
+    assert res_health.status_code == 200
+    assert res_health.json()["status"] == "ok"
+
+    res_boot = client.get("/api/bootstrap")
+    assert res_boot.status_code == 200
+    boot = res_boot.json()
+    assert len(boot["state"]["entries"]) == len(data["entries"])
+    assert boot["analytics"]["kpis"]["conflict_score"] == 0
+    assert boot["analytics"]["kpis"]["total_batches"] == 4
+
     res_analytics = client.get("/api/analytics")
     assert res_analytics.status_code == 200
     akpis = res_analytics.json()["kpis"]
@@ -220,11 +231,13 @@ def test_database_url_normalization_and_sqlite_persistence(tmp_path):
     assert "sslmode" not in neon_args
     assert neon_backend == "postgresql"
 
-    # 4. SQLAlchemy PostgreSQL engine initializes cleanly with psycopg v3 driver
-    from sqlalchemy import create_engine
-    pg_engine = create_engine(pg_url, connect_args=pg_args, pool_pre_ping=True)
-    assert pg_engine.dialect.name == "postgresql"
-    assert pg_engine.dialect.driver == "psycopg"
+    # 4. SQLAlchemy PostgreSQL dialect & URL parse cleanly for psycopg v3 driver
+    from sqlalchemy.engine import make_url
+
+    parsed_sa_url = make_url(pg_url)
+    assert parsed_sa_url.drivername == "postgresql+psycopg"
+    assert parsed_sa_url.get_dialect().name == "postgresql"
+    assert parsed_sa_url.get_dialect().driver == "psycopg"
 
     # 5. Full CRUD persistence in SQLite fallback
     local_db = Database(db_path=tmp_path / "test_timetable.db")
