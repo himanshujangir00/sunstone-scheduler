@@ -392,3 +392,51 @@ def test_pdf_upload_parse_and_import():
 
     # Restore clean preset after test
     client.post("/api/preset/sunstone?auto_generate=true")
+
+
+def test_scanned_image_pdf_ocr_fallback():
+    import io
+    from PIL import Image, ImageDraw, ImageFont
+
+    client = TestClient(app)
+
+    # 1. Blank image-only PDF (no selectable text layer, no readable OCR text)
+    blank_buf = io.BytesIO()
+    Image.new("RGB", (600, 200), color="white").save(blank_buf, format="PDF")
+    res_blank = client.post(
+        "/api/resources/parse-pdf",
+        data={"resource_type": "rooms", "auto_save": "false"},
+        files={"file": ("blank.pdf", blank_buf.getvalue(), "application/pdf")},
+    )
+    assert res_blank.status_code == 200
+    blank_data = res_blank.json()
+    assert blank_data["ocr_used"] is True
+    assert blank_data["rows"] == []
+    assert "raw_text" in blank_data
+    assert blank_data["message"]
+
+    # 2. Scanned image-only PDF containing rendered text (tests pypdfium2 + rapidocr)
+    img = Image.new("RGB", (900, 260), color="white")
+    draw = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.truetype("arial.ttf", 28)
+    except Exception:
+        font = ImageFont.load_default()
+    draw.text((40, 50), "LH-501   Lecture Hall   70", fill="black", font=font)
+    draw.text((40, 120), "AI Robotics Lab   Lab   60", fill="black", font=font)
+
+    scanned_buf = io.BytesIO()
+    img.save(scanned_buf, format="PDF")
+    res_ocr = client.post(
+        "/api/resources/parse-pdf",
+        data={"resource_type": "rooms", "auto_save": "false"},
+        files={"file": ("scanned_rooms.pdf", scanned_buf.getvalue(), "application/pdf")},
+    )
+    assert res_ocr.status_code == 200
+    ocr_data = res_ocr.json()
+    assert ocr_data["ocr_used"] is True
+    assert len(ocr_data["rows"]) >= 1
+    assert ocr_data["valid_count"] >= 1
+    assert ocr_data["max_columns"] >= 1
+    assert len(ocr_data["detected_mapping"]) == ocr_data["max_columns"]
+    assert "LH-501" in ocr_data["raw_text"] or "Robotics" in ocr_data["raw_text"]

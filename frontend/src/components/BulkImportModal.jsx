@@ -268,6 +268,8 @@ export default function BulkImportModal({
   const [pdfFile, setPdfFile] = useState(null);
   const [pdfExtractedText, setPdfExtractedText] = useState("");
   const [pdfPages, setPdfPages] = useState(0);
+  const [ocrUsed, setOcrUsed] = useState(false);
+  const [pdfMessage, setPdfMessage] = useState("");
   const [columnMapping, setColumnMapping] = useState([]);
   const [maxPdfColumns, setMaxPdfColumns] = useState(0);
   const [showRawPdfText, setShowRawPdfText] = useState(false);
@@ -323,34 +325,45 @@ export default function BulkImportModal({
 
   async function extractPdfForType(file, targetType) {
     setExtractingPdf(true);
+    setPdfMessage("");
+    setOcrUsed(false);
     try {
       const res = await api.parsePdfResources(file, targetType);
       const rows = (res.rows || []).map((r, idx) => ({
         ...r,
         id: `pdf-${idx}-${Date.now()}`,
       }));
+      const rawText = res.raw_text ?? res.extracted_text ?? "";
       setEditableRows(rows);
-      setPdfExtractedText(res.extracted_text || "");
+      setPdfExtractedText(rawText);
       setPdfPages(res.pages || 1);
+      setOcrUsed(Boolean(res.ocr_used));
+      setPdfMessage(res.message || "");
       setColumnMapping(res.detected_mapping || []);
       setMaxPdfColumns(res.max_columns || 0);
 
       if (rows.length === 0) {
+        setShowRawPdfText(true);
         notify?.(
-          "No readable text was found in this PDF (it may be a scanned image). Try Quick Paste or add rows manually.",
+          res.message ||
+            "No readable text was found in this PDF. Try Quick Paste or add rows manually.",
           "error"
         );
       } else {
         notify?.(
-          `Extracted ${rows.length} editable row(s) from ${file.name} (${res.pages} page${
-            res.pages === 1 ? "" : "s"
-          }). Review or remap columns below before importing.`,
+          res.ocr_used
+            ? `Scanned PDF OCR extracted ${rows.length} editable row(s) from ${file.name}.`
+            : `Extracted ${rows.length} editable row(s) from ${file.name} (${res.pages} page${
+                res.pages === 1 ? "" : "s"
+              }).`,
           "success"
         );
       }
     } catch (err) {
       setEditableRows([]);
       setPdfExtractedText("");
+      setOcrUsed(false);
+      setPdfMessage(err.message || "Failed to parse PDF.");
       setColumnMapping([]);
       setMaxPdfColumns(0);
       notify?.(err.message, "error");
@@ -378,6 +391,8 @@ export default function BulkImportModal({
       setUploadedKind("csv");
       setPdfFile(null);
       setPdfExtractedText("");
+      setOcrUsed(false);
+      setPdfMessage("");
       setColumnMapping([]);
       setMaxPdfColumns(0);
       const reader = new FileReader();
@@ -500,6 +515,8 @@ export default function BulkImportModal({
       setPdfFile(null);
       setEditableRows([]);
       setPdfExtractedText("");
+      setOcrUsed(false);
+      setPdfMessage("");
       setColumnMapping([]);
       setMaxPdfColumns(0);
       setPasteText("");
@@ -651,7 +668,7 @@ export default function BulkImportModal({
                 </div>
                 <div className="text-sm font-bold text-sunstone-navy">
                   {extractingPdf
-                    ? "Extracting text and parsing rows from PDF..."
+                    ? "Extracting text (with automatic OCR for scanned PDFs)..."
                     : uploadedFilename
                     ? `Selected: ${uploadedFilename}${
                         uploadedKind === "pdf" && pdfPages
@@ -661,12 +678,35 @@ export default function BulkImportModal({
                     : `Click to choose a .csv or .pdf file for ${schema.label}`}
                 </div>
                 <p className="text-xs text-slate-500">
-                  Extracts both structured tables and unstructured PDF lines into editable preview rows.
+                  Extracts selectable text, tables, and scanned/image PDFs via automatic OCR into editable preview rows.
                 </p>
               </button>
 
-              {uploadedKind === "pdf" && pdfExtractedText && (
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+              {uploadedKind === "pdf" && (pdfMessage || pdfExtractedText || ocrUsed) && (
+                <div
+                  className={`rounded-xl border p-3 space-y-2 ${
+                    editableRows.length === 0 && pdfMessage
+                      ? "border-amber-300 bg-amber-50"
+                      : "border-slate-200 bg-slate-50"
+                  }`}
+                >
+                  {pdfMessage && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span
+                        className={`font-semibold ${
+                          editableRows.length === 0 ? "text-amber-900" : "text-sunstone-navy"
+                        }`}
+                      >
+                        {pdfMessage}
+                      </span>
+                      {ocrUsed && (
+                        <span className="px-2 py-0.5 rounded-full bg-sunstone-navy text-sunstone-gold text-[10px] font-bold">
+                          OCR Applied
+                        </span>
+                      )}
+                    </div>
+                  )}
+
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <button
                       type="button"
@@ -674,21 +714,33 @@ export default function BulkImportModal({
                       className="font-semibold text-sunstone-navy hover:text-sunstone-gold-hover underline underline-offset-2"
                     >
                       {showRawPdfText
-                        ? "Hide Raw Extracted PDF Text"
-                        : "Inspect Raw Extracted PDF Text"}
+                        ? "Hide Raw Extracted Text"
+                        : "Inspect Raw Extracted Text"}
                     </button>
-                    <button
-                      type="button"
-                      onClick={handleMovePdfTextToPaste}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:border-sunstone-gold text-sunstone-navy font-semibold"
-                    >
-                      <ClipboardPaste className="w-3.5 h-3.5 text-sunstone-gold-hover" />
-                      Edit Extracted Text in Quick Paste
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {editableRows.length === 0 && (
+                        <button
+                          type="button"
+                          onClick={handleAddEmptyRow}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sunstone-gold hover:bg-sunstone-gold-hover text-sunstone-navy font-bold"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          Add Row Manually
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleMovePdfTextToPaste}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:border-sunstone-gold text-sunstone-navy font-semibold"
+                      >
+                        <ClipboardPaste className="w-3.5 h-3.5 text-sunstone-gold-hover" />
+                        {pdfExtractedText ? "Edit Extracted Text in Quick Paste" : "Switch to Quick Paste"}
+                      </button>
+                    </div>
                   </div>
                   {showRawPdfText && (
                     <pre className="max-h-36 overflow-auto rounded-lg bg-white border border-slate-200 p-2.5 text-[11px] font-mono text-slate-700 whitespace-pre-wrap">
-                      {pdfExtractedText}
+                      {pdfExtractedText || "(No raw text was extracted from this PDF.)"}
                     </pre>
                   )}
                 </div>

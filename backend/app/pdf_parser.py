@@ -5,9 +5,25 @@ from __future__ import annotations
 import csv
 import io
 import re
-from typing import Literal
+import threading
+from typing import Literal, Optional
 
 from pypdf import PdfReader
+
+_ocr_lock = threading.Lock()
+_ocr_engine = None
+
+
+def _get_ocr_engine():
+    """Lazy-load a singleton RapidOCR instance on first scanned-PDF fallback."""
+    global _ocr_engine
+    if _ocr_engine is None:
+        with _ocr_lock:
+            if _ocr_engine is None:
+                from rapidocr_onnxruntime import RapidOCR
+
+                _ocr_engine = RapidOCR()
+    return _ocr_engine
 
 RESOURCE_HEADERS: dict[str, list[str]] = {
     "faculty": [
@@ -138,7 +154,7 @@ def _is_noise_line(line: str) -> bool:
 
 
 def extract_pdf_text(pdf_bytes: bytes) -> tuple[str, int]:
-    """Extract readable text from all pages of an uploaded PDF."""
+    """Extract selectable text layer from all pages of an uploaded PDF via pypdf."""
     reader = PdfReader(io.BytesIO(pdf_bytes))
     pages_text: list[str] = []
     for page in reader.pages:
@@ -151,6 +167,119 @@ def extract_pdf_text(pdf_bytes: bytes) -> tuple[str, int]:
         if txt.strip():
             pages_text.append(txt)
     return "\n".join(pages_text), len(reader.pages)
+
+
+def _reconstruct_ocr_lines(ocr_result: list) -> list[str]:
+    """
+    Group RapidOCR bounding boxes by vertical row band and sort left-to-right so
+    scanned table rows reconstruct cleanly into multi-column text lines.
+    """
+    boxes = []
+    heights = []
+    for item in ocr_result:
+        if not item or len(item) < 2:
+            continue
+        pts, text = item[0], str(item[1] or "").strip()
+        if not text:
+            continue
+        xs = [float(p[0]) for p in pts]
+        ys = [float(p[1]) for p in pts]
+        x_min, x_max = min(xs), max(xs)
+        y_min, y_max = min(ys), max(ys)
+        h = max(1.0, y_max - y_min)
+        heights.append(h)
+        boxes.append(
+            {
+                "x_min": x_min,
+                "x_max": x_max,
+                "y_center": (y_min + y_max) / 2.0,
+                "height": h,
+                "text": text,
+            }
+        )
+
+    if not boxes:
+        return []
+
+    heights.sort()
+    median_h = heights[len(heights) // 2]
+    row_tol = max(10.0, median_h * 0.6)
+
+    boxes.sort(key=lambda b: (b["y_center"], b["x_min"]))
+    row_bands: list[list[dict]] = []
+    for box in boxes:
+        if not row_bands:
+            row_bands.append([box])
+            continue
+        band_y = sum(b["y_center"] for b in row_bands[-1]) / len(row_bands[-1])
+        if abs(box["y_center"] - band_y) <= row_tol:
+            row_bands[-1].append(box)
+        else:
+            row_bands.append([box])
+
+    lines: list[str] = []
+    for band in row_bands:
+        band.sort(key=lambda b: b["x_min"])
+        parts: list[str] = [band[0]["text"]]
+        prev = band[0]
+        for cur in band[1:]:
+            gap = cur["x_min"] - prev["x_max"]
+            # Wide horizontal gap indicates separate table column -> double space
+            sep = "  " if gap > median_h * 0.75 else " "
+            parts.append(sep + cur["text"])
+            prev = cur
+        line = "".join(parts).strip()
+        if line:
+            lines.append(line)
+    return lines
+
+
+def ocr_pdf_bytes(pdf_bytes: bytes) -> tuple[str, int]:
+    """Render PDF pages with pypdfium2 and extract text via rapidocr-onnxruntime."""
+    import numpy as np
+    import pypdfium2 as pdfium
+
+    engine = _get_ocr_engine()
+    doc = pdfium.PdfDocument(pdf_bytes)
+    all_lines: list[str] = []
+    page_count = len(doc)
+
+    try:
+        for idx in range(page_count):
+            page = doc[idx]
+            try:
+                bitmap = page.render(scale=2.2)
+                pil_img = bitmap.to_pil().convert("RGB")
+                img_np = np.asarray(pil_img)
+                result, _ = engine(img_np)
+                if result:
+                    all_lines.extend(_reconstruct_ocr_lines(result))
+            finally:
+                page.close()
+    finally:
+        doc.close()
+
+    return "\n".join(all_lines), page_count
+
+
+def extract_pdf_text_with_fallback(
+    pdf_bytes: bytes,
+) -> tuple[str, int, bool, Optional[str]]:
+    """
+    Extract text from PDF via pypdf first; if no selectable text layer exists,
+    automatically fall back to pypdfium2 + rapidocr-onnxruntime OCR.
+
+    Returns `(extracted_text, page_count, ocr_used, ocr_error)`.
+    """
+    extracted_text, page_count = extract_pdf_text(pdf_bytes)
+    if extracted_text.strip():
+        return extracted_text, page_count, False, None
+
+    try:
+        ocr_text, ocr_pages = ocr_pdf_bytes(pdf_bytes)
+        return ocr_text, ocr_pages or page_count, True, None
+    except Exception as exc:
+        return "", page_count, True, str(exc)
 
 
 def _apply_unstructured_heuristics(

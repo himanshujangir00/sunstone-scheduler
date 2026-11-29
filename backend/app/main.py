@@ -13,7 +13,7 @@ from fastapi.responses import PlainTextResponse
 from .database import Database
 from .engine.constraints import entry_occupied_slots
 from .engine.scheduler import SchedulerEngine
-from .pdf_parser import extract_pdf_text, parse_pdf_resource_rows
+from .pdf_parser import extract_pdf_text_with_fallback, parse_pdf_resource_rows
 from .models import (
     AffectedClassSubstitution,
     ApplyMoveRequest,
@@ -344,7 +344,9 @@ async def parse_pdf_resources(
         raise HTTPException(status_code=400, detail="Uploaded file is not a valid PDF document.")
 
     try:
-        extracted_text, page_count = extract_pdf_text(pdf_bytes)
+        extracted_text, page_count, ocr_used, ocr_error = extract_pdf_text_with_fallback(
+            pdf_bytes
+        )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Failed to read PDF: {exc}") from exc
 
@@ -361,10 +363,28 @@ async def parse_pdf_resources(
         )
         saved_count = saved.imported_count
 
+    message = ""
+    if ocr_error:
+        message = (
+            f"PDF has no selectable text layer and OCR encountered an issue ({ocr_error}). "
+            "You can inspect raw text, switch to Quick Paste, or add rows manually."
+        )
+    elif not rows:
+        message = (
+            "No readable text was detected in this PDF"
+            + (" even after automatic OCR." if ocr_used else ".")
+            + " Inspect raw text, switch to Quick Paste, or add rows manually."
+        )
+    elif ocr_used:
+        message = f"Scanned PDF detected — automatic OCR extracted {len(rows)} editable row(s)."
+
     return {
         "filename": filename,
         "pages": page_count,
         "resource_type": resource_type,
+        "ocr_used": ocr_used,
+        "message": message,
+        "raw_text": extracted_text,
         "extracted_text": extracted_text,
         "rows": rows,
         "detected_mapping": parsed["detected_mapping"],
