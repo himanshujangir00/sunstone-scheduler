@@ -201,12 +201,12 @@ class AssignSubstituteRequest(BaseModel):
 
 
 class BulkImportRequest(BaseModel):
-    resource_type: Literal["faculty", "rooms", "batches"]
+    resource_type: Literal["faculty", "subjects", "rooms", "batches"]
     items: list[dict] = Field(default_factory=list)
     replace_existing: bool = False
 
 
 class BulkImportResponse(BaseModel):
-    resource_type: Literal["faculty", "rooms", "batches"]
+    resource_type: Literal["faculty", "subjects", "rooms", "batches"]
     imported_count: int
     items: list[dict]

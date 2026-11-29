@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+import re
 from typing import Literal, Optional
 import uuid
 
@@ -216,12 +217,53 @@ def _parse_tags(val) -> list[str]:
     return [x.strip() for x in raw.split(sep) if x.strip()]
 
 
+_SUBJECT_PALETTE = [
+    "#4f46e5",
+    "#0891b2",
+    "#7c3aed",
+    "#0284c7",
+    "#059669",
+    "#d97706",
+    "#e11d48",
+    "#0d9488",
+]
+
+
+def _default_faculty_email(name: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", ".", name.lower()).strip(".")
+    return f"{slug or 'faculty'}@sunstone.edu.in"
+
+
+def _default_subject_code(name: str, idx: int) -> str:
+    alnum = re.sub(r"[^A-Za-z0-9]+", "", name).upper()
+    return alnum[:8] if alnum else f"SUB{100 + idx}"
+
+
+def _infer_room_type(name: str, raw_type: Optional[str]) -> str:
+    if raw_type and str(raw_type).strip():
+        return _normalize_room_type(raw_type)
+    lower = name.lower()
+    if "lab" in lower:
+        return "Lab"
+    if "seminar" in lower or "auditorium" in lower:
+        return "Seminar Hall"
+    return "Lecture Hall"
+
+
+def _infer_batch_defaults(name: str) -> tuple[str, int]:
+    sem_match = re.search(r"sem(?:ester)?[\s\-:]*(\d+)", name, re.IGNORECASE)
+    semester = int(sem_match.group(1)) if sem_match else 1
+    cleaned = re.split(r"\bsem(?:ester)?\b", name, maxsplit=1, flags=re.IGNORECASE)[0].strip(" -:,")
+    program = cleaned or "B.Tech"
+    return program, max(1, semester)
+
+
 def _validate_and_persist_bulk_items(
-    resource_type: Literal["faculty", "rooms", "batches"],
+    resource_type: Literal["faculty", "subjects", "rooms", "batches"],
     items: list[dict],
     replace_existing: bool = False,
 ) -> BulkImportResponse:
-    """Validate and bulk-persist Faculty, Rooms, or Batches to PostgreSQL/SQLite."""
+    """Validate and bulk-persist Faculty, Subjects, Rooms, or Batches to PostgreSQL/SQLite."""
     if not items:
         raise HTTPException(status_code=400, detail="No rows provided for import.")
 
@@ -236,13 +278,14 @@ def _validate_and_persist_bulk_items(
                 errors.append(f"Row {idx}: Faculty name is required.")
                 continue
             item_id = str(row.get("id") or "").strip() or existing_by_name.get(name.lower()) or f"f-{uuid.uuid4().hex[:6]}"
+            email_val = str(row.get("email") or "").strip() or _default_faculty_email(name)
             try:
                 max_hrs = int(float(row.get("max_hours_per_week") or 18))
                 validated.append(
                     Faculty(
                         id=item_id,
                         name=name,
-                        email=str(row.get("email") or "").strip(),
+                        email=email_val,
                         department=str(row.get("department") or "Computer Science").strip() or "Computer Science",
                         designation=str(row.get("designation") or "Assistant Professor").strip() or "Assistant Professor",
                         is_visiting=_parse_bool(row.get("is_visiting")),
@@ -256,6 +299,44 @@ def _validate_and_persist_bulk_items(
                 errors.append(f"Row {idx} ({name}): {exc}")
         db_kind = "faculty"
 
+    elif resource_type == "subjects":
+        existing_by_name = {s.name.strip().lower(): s.id for s in db.list_subjects()}
+        faculty_by_name = {f.name.strip().lower(): f.id for f in db.list_faculty()}
+        for idx, row in enumerate(items, start=1):
+            name = str(row.get("name") or "").strip()
+            if not name:
+                errors.append(f"Row {idx}: Subject name is required.")
+                continue
+            item_id = str(row.get("id") or "").strip() or existing_by_name.get(name.lower()) or f"sub-{uuid.uuid4().hex[:6]}"
+            raw_is_lab = row.get("is_lab")
+            is_lab = (
+                _parse_bool(raw_is_lab)
+                if raw_is_lab is not None and str(raw_is_lab).strip() != ""
+                else bool(re.search(r"\blab\b", name, re.IGNORECASE))
+            )
+            raw_fac = str(row.get("faculty_id") or "").strip()
+            resolved_fac = faculty_by_name.get(raw_fac.lower(), raw_fac) if raw_fac else ""
+            try:
+                credits = int(float(row.get("credits") or (2 if is_lab else 3)))
+                hours = int(float(row.get("hours_per_week") or (2 if is_lab else 3)))
+                validated.append(
+                    Subject(
+                        id=item_id,
+                        code=str(row.get("code") or "").strip() or _default_subject_code(name, idx),
+                        name=name,
+                        credits=max(1, credits),
+                        hours_per_week=max(2 if is_lab else 1, hours),
+                        is_lab=is_lab,
+                        department=str(row.get("department") or "Computer Science").strip() or "Computer Science",
+                        batch_ids=_parse_tags(row.get("batch_ids")),
+                        faculty_id=resolved_fac,
+                        color=str(row.get("color") or "").strip() or _SUBJECT_PALETTE[(idx - 1) % len(_SUBJECT_PALETTE)],
+                    )
+                )
+            except Exception as exc:
+                errors.append(f"Row {idx} ({name}): {exc}")
+        db_kind = "subject"
+
     elif resource_type == "rooms":
         existing_by_name = {r.name.strip().lower(): r.id for r in db.list_rooms()}
         for idx, row in enumerate(items, start=1):
@@ -264,15 +345,18 @@ def _validate_and_persist_bulk_items(
                 errors.append(f"Row {idx}: Room name is required.")
                 continue
             item_id = str(row.get("id") or "").strip() or existing_by_name.get(name.lower()) or f"r-{uuid.uuid4().hex[:6]}"
+            inferred_type = _infer_room_type(name, row.get("type"))
+            default_cap = 120 if inferred_type == "Seminar Hall" else 60
+            default_bldg = "Innovation Wing" if inferred_type == "Lab" else "Sunstone Tech Tower"
             try:
-                cap = int(float(row.get("capacity") or 60))
+                cap = int(float(row.get("capacity") or default_cap))
                 validated.append(
                     Room(
                         id=item_id,
                         name=name,
                         capacity=max(1, cap),
-                        type=_normalize_room_type(row.get("type")),  # type: ignore[arg-type]
-                        building=str(row.get("building") or "Sunstone Tech Tower").strip() or "Sunstone Tech Tower",
+                        type=inferred_type,  # type: ignore[arg-type]
+                        building=str(row.get("building") or default_bldg).strip() or default_bldg,
                         equipment=_parse_tags(row.get("equipment")),
                     )
                 )
@@ -288,14 +372,15 @@ def _validate_and_persist_bulk_items(
                 errors.append(f"Row {idx}: Batch name is required.")
                 continue
             item_id = str(row.get("id") or "").strip() or existing_by_name.get(name.lower()) or f"b-{uuid.uuid4().hex[:6]}"
+            inferred_prog, inferred_sem = _infer_batch_defaults(name)
             try:
-                sem = int(float(row.get("semester") or 1))
+                sem = int(float(row.get("semester") or inferred_sem))
                 size = int(float(row.get("size") or 60))
                 validated.append(
                     Batch(
                         id=item_id,
                         name=name,
-                        program=str(row.get("program") or "B.Tech").strip() or "B.Tech",
+                        program=str(row.get("program") or inferred_prog).strip() or inferred_prog,
                         semester=max(1, sem),
                         size=max(1, size),
                     )

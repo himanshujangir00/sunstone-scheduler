@@ -489,3 +489,71 @@ def test_non_empty_pdf_text_never_drops_to_zero_rows():
     assert len(res2["rows"]) == 2
     assert res2["rows"][0]["record"]["name"] == "LH-101"
     assert res2["rows"][1]["record"]["name"] == "Apple Mac Lab"
+
+
+def test_independent_quick_paste_bulk_import_all_tabs():
+    client = TestClient(app)
+    client.post("/api/preset/sunstone?auto_generate=false")
+
+    # 1. Faculty: names only
+    res_fac = client.post(
+        "/api/resources/bulk-import",
+        json={
+            "resource_type": "faculty",
+            "items": [{"name": "Mr. Rajat"}, {"name": "Ms. Juhi"}, {"name": "Mr. Kratagya"}],
+        },
+    )
+    assert res_fac.status_code == 200
+    fac_items = res_fac.json()["items"]
+    assert len(fac_items) == 3
+    assert fac_items[0]["email"] == "mr.rajat@sunstone.edu.in"
+    assert fac_items[0]["max_hours_per_week"] == 18
+
+    # 2. Subjects: names only (auto-detects Lab vs Theory)
+    res_subj = client.post(
+        "/api/resources/bulk-import",
+        json={
+            "resource_type": "subjects",
+            "items": [
+                {"name": "DSA"},
+                {"name": "DMS"},
+                {"name": "LLM"},
+                {"name": "CSA"},
+                {"name": "GFCA"},
+                {"name": "DS Lab"},
+            ],
+        },
+    )
+    assert res_subj.status_code == 200
+    subj_items = res_subj.json()["items"]
+    assert len(subj_items) == 6
+    ds_lab = next(s for s in subj_items if s["name"] == "DS Lab")
+    dsa = next(s for s in subj_items if s["name"] == "DSA")
+    assert ds_lab["is_lab"] is True and ds_lab["hours_per_week"] == 2
+    assert dsa["is_lab"] is False and dsa["hours_per_week"] == 3
+
+    # 3. Batches & Rooms: names only
+    res_batch = client.post(
+        "/api/resources/bulk-import",
+        json={
+            "resource_type": "batches",
+            "items": [{"name": "B.Tech CSE Sem-5"}, {"name": "MCA Sem-2"}],
+        },
+    )
+    assert res_batch.status_code == 200
+    assert res_batch.json()["items"][0]["semester"] == 5
+    assert res_batch.json()["items"][1]["program"] == "MCA"
+
+    res_room = client.post(
+        "/api/resources/bulk-import",
+        json={
+            "resource_type": "rooms",
+            "items": [{"name": "LH-301"}, {"name": "Robotics Lab"}],
+        },
+    )
+    assert res_room.status_code == 200
+    assert res_room.json()["items"][0]["type"] == "Lecture Hall"
+    assert res_room.json()["items"][1]["type"] == "Lab"
+
+    # Restore clean preset
+    client.post("/api/preset/sunstone?auto_generate=true")
