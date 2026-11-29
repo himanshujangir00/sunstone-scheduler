@@ -13,6 +13,9 @@ import {
   AlertCircle,
   Sparkles,
   Loader2,
+  Trash2,
+  Plus,
+  Columns,
 } from "lucide-react";
 import { api } from "../api/client";
 
@@ -141,6 +144,35 @@ const RESOURCE_SCHEMAS = {
   },
 };
 
+function validateRecord(record, resourceType) {
+  const errors = [];
+  if (!String(record.name || "").trim()) {
+    errors.push("Missing name");
+  }
+
+  if (resourceType === "rooms") {
+    if (record.capacity !== undefined && record.capacity !== "") {
+      const cap = Number(record.capacity);
+      if (Number.isNaN(cap) || cap <= 0) errors.push("Invalid capacity");
+    }
+  } else if (resourceType === "batches") {
+    if (record.semester !== undefined && record.semester !== "") {
+      const sem = Number(record.semester);
+      if (Number.isNaN(sem) || sem <= 0) errors.push("Invalid semester");
+    }
+    if (record.size !== undefined && record.size !== "") {
+      const sz = Number(record.size);
+      if (Number.isNaN(sz) || sz <= 0) errors.push("Invalid size");
+    }
+  } else if (resourceType === "faculty") {
+    if (record.max_hours_per_week !== undefined && record.max_hours_per_week !== "") {
+      const hrs = Number(record.max_hours_per_week);
+      if (Number.isNaN(hrs) || hrs <= 0) errors.push("Invalid max hours");
+    }
+  }
+  return errors;
+}
+
 function parseDelimitedLine(line, delimiter) {
   const result = [];
   let cur = "";
@@ -199,35 +231,11 @@ function parseTabularText(rawText, resourceType) {
         record[key] = cells[colIdx];
       }
     });
-
-    const errors = [];
-    if (!String(record.name || "").trim()) {
-      errors.push("Missing name");
-    }
-
-    if (resourceType === "rooms") {
-      if (record.capacity !== undefined && record.capacity !== "") {
-        const cap = Number(record.capacity);
-        if (Number.isNaN(cap) || cap <= 0) errors.push("Invalid capacity");
-      }
-    } else if (resourceType === "batches") {
-      if (record.semester !== undefined && record.semester !== "") {
-        const sem = Number(record.semester);
-        if (Number.isNaN(sem) || sem <= 0) errors.push("Invalid semester");
-      }
-      if (record.size !== undefined && record.size !== "") {
-        const sz = Number(record.size);
-        if (Number.isNaN(sz) || sz <= 0) errors.push("Invalid size");
-      }
-    } else if (resourceType === "faculty") {
-      if (record.max_hours_per_week !== undefined && record.max_hours_per_week !== "") {
-        const hrs = Number(record.max_hours_per_week);
-        if (Number.isNaN(hrs) || hrs <= 0) errors.push("Invalid max hours");
-      }
-    }
-
+    const errors = validateRecord(record, resourceType);
     return {
+      id: `row-${rowIdx}-${Date.now()}`,
       rowNumber: rowIdx + 1,
+      raw_cells: cells,
       record,
       valid: errors.length === 0,
       errors,
@@ -258,12 +266,14 @@ export default function BulkImportModal({
   const [uploadedFilename, setUploadedFilename] = useState("");
   const [uploadedKind, setUploadedKind] = useState(""); // "csv" | "pdf"
   const [pdfFile, setPdfFile] = useState(null);
-  const [pdfRows, setPdfRows] = useState([]);
   const [pdfExtractedText, setPdfExtractedText] = useState("");
   const [pdfPages, setPdfPages] = useState(0);
+  const [columnMapping, setColumnMapping] = useState([]);
+  const [maxPdfColumns, setMaxPdfColumns] = useState(0);
   const [showRawPdfText, setShowRawPdfText] = useState(false);
   const [extractingPdf, setExtractingPdf] = useState(false);
   const [pasteText, setPasteText] = useState("");
+  const [editableRows, setEditableRows] = useState([]);
   const [saving, setSaving] = useState(false);
   const fileInputRef = useRef(null);
 
@@ -273,19 +283,22 @@ export default function BulkImportModal({
     }
   }, [isOpen, initialResourceType]);
 
+  // Keep editableRows synchronized when CSV or Quick Paste text changes
+  React.useEffect(() => {
+    if (importTab === "csv" && uploadedKind !== "pdf") {
+      setEditableRows(parseTabularText(csvText, resourceType));
+    } else if (importTab === "paste") {
+      setEditableRows(parseTabularText(pasteText, resourceType));
+    }
+  }, [importTab, uploadedKind, csvText, pasteText, resourceType]);
+
   const schema = RESOURCE_SCHEMAS[resourceType];
 
-  const parsedRows = useMemo(() => {
-    if (importTab === "csv") {
-      return uploadedKind === "pdf"
-        ? pdfRows
-        : parseTabularText(csvText, resourceType);
-    }
-    return parseTabularText(pasteText, resourceType);
-  }, [importTab, uploadedKind, pdfRows, csvText, pasteText, resourceType]);
-
-  const validRows = useMemo(() => parsedRows.filter((r) => r.valid), [parsedRows]);
-  const invalidCount = parsedRows.length - validRows.length;
+  const validRows = useMemo(
+    () => editableRows.filter((r) => r.valid),
+    [editableRows]
+  );
+  const invalidCount = editableRows.length - validRows.length;
 
   if (!isOpen) return null;
 
@@ -312,25 +325,34 @@ export default function BulkImportModal({
     setExtractingPdf(true);
     try {
       const res = await api.parsePdfResources(file, targetType);
-      setPdfRows(res.rows || []);
+      const rows = (res.rows || []).map((r, idx) => ({
+        ...r,
+        id: `pdf-${idx}-${Date.now()}`,
+      }));
+      setEditableRows(rows);
       setPdfExtractedText(res.extracted_text || "");
       setPdfPages(res.pages || 1);
-      if ((res.rows || []).length === 0) {
+      setColumnMapping(res.detected_mapping || []);
+      setMaxPdfColumns(res.max_columns || 0);
+
+      if (rows.length === 0) {
         notify?.(
-          "No tabular rows detected in PDF. You can inspect the extracted text or switch to Quick Paste.",
+          "No readable text was found in this PDF (it may be a scanned image). Try Quick Paste or add rows manually.",
           "error"
         );
       } else {
         notify?.(
-          `Extracted ${res.valid_count} valid row(s) from ${file.name} (${res.pages} page${
+          `Extracted ${rows.length} editable row(s) from ${file.name} (${res.pages} page${
             res.pages === 1 ? "" : "s"
-          }).`,
+          }). Review or remap columns below before importing.`,
           "success"
         );
       }
     } catch (err) {
-      setPdfRows([]);
+      setEditableRows([]);
       setPdfExtractedText("");
+      setColumnMapping([]);
+      setMaxPdfColumns(0);
       notify?.(err.message, "error");
     } finally {
       setExtractingPdf(false);
@@ -355,8 +377,9 @@ export default function BulkImportModal({
     } else {
       setUploadedKind("csv");
       setPdfFile(null);
-      setPdfRows([]);
       setPdfExtractedText("");
+      setColumnMapping([]);
+      setMaxPdfColumns(0);
       const reader = new FileReader();
       reader.onload = () => {
         setCsvText(String(reader.result || ""));
@@ -370,6 +393,75 @@ export default function BulkImportModal({
     if (importTab === "csv" && uploadedKind === "pdf" && pdfFile) {
       await extractPdfForType(pdfFile, nextType);
     }
+  }
+
+  function handleColumnMappingChange(colIdx, targetField) {
+    const nextMapping = [...columnMapping];
+    nextMapping[colIdx] = targetField;
+    setColumnMapping(nextMapping);
+
+    setEditableRows((prev) =>
+      prev.map((row) => {
+        const rawCells = row.raw_cells || [];
+        if (rawCells.length === 0) return row;
+        const remapped = {};
+        nextMapping.forEach((fieldKey, idx) => {
+          if (fieldKey && rawCells[idx] !== undefined) {
+            remapped[fieldKey] = rawCells[idx];
+          }
+        });
+        const errors = validateRecord(remapped, resourceType);
+        return {
+          ...row,
+          record: remapped,
+          valid: errors.length === 0,
+          errors,
+        };
+      })
+    );
+  }
+
+  function handleCellEdit(rowId, fieldKey, newValue) {
+    setEditableRows((prev) =>
+      prev.map((row) => {
+        if (row.id !== rowId) return row;
+        const updatedRecord = { ...row.record, [fieldKey]: newValue };
+        const errors = validateRecord(updatedRecord, resourceType);
+        return {
+          ...row,
+          record: updatedRecord,
+          valid: errors.length === 0,
+          errors,
+        };
+      })
+    );
+  }
+
+  function handleRemoveRow(rowId) {
+    setEditableRows((prev) =>
+      prev
+        .filter((r) => r.id !== rowId)
+        .map((r, idx) => ({ ...r, rowNumber: idx + 1 }))
+    );
+  }
+
+  function handleAddEmptyRow() {
+    const emptyRec = {};
+    schema.headers.forEach((h) => {
+      emptyRec[h] = "";
+    });
+    const errors = validateRecord(emptyRec, resourceType);
+    setEditableRows((prev) => [
+      ...prev,
+      {
+        id: `manual-${Date.now()}`,
+        rowNumber: prev.length + 1,
+        raw_cells: [],
+        record: emptyRec,
+        valid: errors.length === 0,
+        errors,
+      },
+    ]);
   }
 
   function handleMovePdfTextToPaste() {
@@ -406,8 +498,10 @@ export default function BulkImportModal({
       setUploadedFilename("");
       setUploadedKind("");
       setPdfFile(null);
-      setPdfRows([]);
+      setEditableRows([]);
       setPdfExtractedText("");
+      setColumnMapping([]);
+      setMaxPdfColumns(0);
       setPasteText("");
       onClose();
     } catch (err) {
@@ -419,7 +513,7 @@ export default function BulkImportModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-sunstone-navy/70 backdrop-blur-xs p-4">
-      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-5xl w-full max-h-[92vh] flex flex-col overflow-hidden">
         {/* Sunstone Navy Modal Header */}
         <div className="px-6 py-4 bg-sunstone-navy text-white flex items-center justify-between border-b border-sunstone-navy-light shrink-0">
           <div className="flex items-center gap-3">
@@ -431,7 +525,7 @@ export default function BulkImportModal({
                 Bulk Import Campus Resources
               </h2>
               <p className="text-xs text-amber-200/90">
-                Upload .csv or .pdf files, or paste Excel / Google Sheets tables with live validation
+                Upload .csv or .pdf files, remap columns, edit extracted rows inline, or paste from Excel/Sheets
               </p>
             </div>
           </div>
@@ -503,7 +597,7 @@ export default function BulkImportModal({
           <div className="rounded-xl bg-slate-50 border border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div>
               <span className="font-semibold text-sunstone-navy">
-                Expected Columns:
+                Target Fields:
               </span>{" "}
               <code className="text-[11px] text-slate-700 bg-white px-2 py-0.5 rounded border border-slate-200">
                 {schema.headers.join(", ")}
@@ -544,7 +638,7 @@ export default function BulkImportModal({
                 type="button"
                 disabled={extractingPdf}
                 onClick={() => fileInputRef.current?.click()}
-                className="w-full rounded-2xl border-2 border-dashed border-slate-300 hover:border-sunstone-gold bg-slate-50/70 hover:bg-amber-50/30 p-7 text-center transition flex flex-col items-center gap-2 disabled:opacity-60"
+                className="w-full rounded-2xl border-2 border-dashed border-slate-300 hover:border-sunstone-gold bg-slate-50/70 hover:bg-amber-50/30 p-6 text-center transition flex flex-col items-center gap-2 disabled:opacity-60"
               >
                 <div className="p-3 rounded-xl bg-sunstone-navy text-sunstone-gold">
                   {extractingPdf ? (
@@ -567,7 +661,7 @@ export default function BulkImportModal({
                     : `Click to choose a .csv or .pdf file for ${schema.label}`}
                 </div>
                 <p className="text-xs text-slate-500">
-                  Supports UTF-8 CSV files and tabular PDF rosters/directories (text extracted on server).
+                  Extracts both structured tables and unstructured PDF lines into editable preview rows.
                 </p>
               </button>
 
@@ -599,6 +693,42 @@ export default function BulkImportModal({
                   )}
                 </div>
               )}
+
+              {/* Interactive Column Mapper for PDF uploads */}
+              {uploadedKind === "pdf" && maxPdfColumns > 0 && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3.5 space-y-2">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-sunstone-navy">
+                    <Columns className="w-4 h-4 text-sunstone-gold-hover" />
+                    Map Extracted PDF Columns to {schema.label} Fields:
+                  </div>
+                  <div className="flex flex-wrap gap-2.5">
+                    {Array.from({ length: maxPdfColumns }).map((_, colIdx) => (
+                      <div
+                        key={colIdx}
+                        className="flex items-center gap-1.5 bg-white px-2.5 py-1.5 rounded-lg border border-amber-200 text-xs"
+                      >
+                        <span className="font-semibold text-slate-500">
+                          Col {colIdx + 1}:
+                        </span>
+                        <select
+                          value={columnMapping[colIdx] || ""}
+                          onChange={(e) =>
+                            handleColumnMappingChange(colIdx, e.target.value)
+                          }
+                          className="font-bold text-sunstone-navy bg-transparent focus:outline-none"
+                        >
+                          <option value="">(Ignore)</option>
+                          {schema.headers.map((h) => (
+                            <option key={h} value={h}>
+                              {h}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -620,57 +750,68 @@ export default function BulkImportModal({
             </div>
           )}
 
-          {/* Live Preview Table */}
+          {/* Editable Live Preview Table */}
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-xs font-bold uppercase tracking-wider text-sunstone-navy">
-                Live Import Preview ({parsedRows.length} row
-                {parsedRows.length === 1 ? "" : "s"})
+                Live Editable Preview ({editableRows.length} row
+                {editableRows.length === 1 ? "" : "s"})
               </h3>
-              {parsedRows.length > 0 && (
-                <div className="flex items-center gap-2 text-xs font-semibold">
-                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
-                    {validRows.length} Valid
-                  </span>
-                  {invalidCount > 0 && (
-                    <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800">
-                      {invalidCount} Invalid
+              <div className="flex items-center gap-2 text-xs font-semibold">
+                {editableRows.length > 0 && (
+                  <>
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                      {validRows.length} Valid
                     </span>
-                  )}
-                </div>
-              )}
+                    {invalidCount > 0 && (
+                      <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800">
+                        {invalidCount} Invalid
+                      </span>
+                    )}
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={handleAddEmptyRow}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:border-sunstone-gold text-sunstone-navy text-[11px] font-bold"
+                >
+                  <Plus className="w-3 h-3" />
+                  Add Row
+                </button>
+              </div>
             </div>
 
-            {parsedRows.length === 0 ? (
+            {editableRows.length === 0 ? (
               <div className="rounded-xl border border-slate-200 bg-slate-50 py-8 text-center text-xs text-slate-400">
                 {importTab === "csv"
-                  ? "Upload a .csv or .pdf file above to preview records before importing."
-                  : "Paste tabular rows above to preview records in real time."}
+                  ? "Upload a .csv or .pdf file above to preview and edit records before importing."
+                  : "Paste tabular rows above to preview and edit records in real time."}
               </div>
             ) : (
-              <div className="rounded-xl border border-slate-200 overflow-x-auto max-h-60">
+              <div className="rounded-xl border border-slate-200 overflow-x-auto max-h-64">
                 <table className="w-full text-xs">
-                  <thead className="bg-sunstone-navy text-white sticky top-0">
+                  <thead className="bg-sunstone-navy text-white sticky top-0 z-10">
                     <tr>
-                      <th className="px-3 py-2 text-left font-semibold">#</th>
-                      <th className="px-3 py-2 text-left font-semibold">Status</th>
+                      <th className="px-2.5 py-2 text-left font-semibold">#</th>
+                      <th className="px-2.5 py-2 text-left font-semibold">Status</th>
                       {schema.headers.map((h) => (
-                        <th key={h} className="px-3 py-2 text-left font-semibold">
+                        <th key={h} className="px-2.5 py-2 text-left font-semibold whitespace-nowrap">
                           {h}
                         </th>
                       ))}
+                      <th className="px-2.5 py-2 text-right font-semibold">Drop</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {parsedRows.map((row) => (
+                    {editableRows.map((row) => (
                       <tr
-                        key={row.rowNumber}
+                        key={row.id}
                         className={row.valid ? "bg-white" : "bg-rose-50/70"}
                       >
-                        <td className="px-3 py-2 font-mono text-slate-400">
+                        <td className="px-2.5 py-1.5 font-mono text-slate-400">
                           {row.rowNumber}
                         </td>
-                        <td className="px-3 py-2 whitespace-nowrap">
+                        <td className="px-2.5 py-1.5 whitespace-nowrap">
                           {row.valid ? (
                             <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
                               <CheckCircle2 className="w-3.5 h-3.5" />
@@ -684,10 +825,28 @@ export default function BulkImportModal({
                           )}
                         </td>
                         {schema.headers.map((h) => (
-                          <td key={h} className="px-3 py-2 text-slate-700 max-w-[180px] truncate">
-                            {row.record[h] || "—"}
+                          <td key={h} className="px-1.5 py-1 min-w-[115px]">
+                            <input
+                              type="text"
+                              value={row.record[h] ?? ""}
+                              onChange={(e) =>
+                                handleCellEdit(row.id, h, e.target.value)
+                              }
+                              placeholder={h}
+                              className="w-full px-2 py-1 rounded border border-slate-200 focus:border-sunstone-gold focus:outline-none text-xs text-slate-800 bg-white/90"
+                            />
                           </td>
                         ))}
+                        <td className="px-2.5 py-1.5 text-right">
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveRow(row.id)}
+                            title="Remove row"
+                            className="p-1 rounded text-slate-400 hover:bg-rose-100 hover:text-rose-600 transition"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -700,7 +859,7 @@ export default function BulkImportModal({
         {/* Footer */}
         <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-3 shrink-0">
           <span className="text-[11px] text-slate-500">
-            Matching names/IDs are updated cleanly; new records are appended to PostgreSQL/SQLite.
+            Click any cell to edit extracted values or remove unwanted header/footer lines before saving.
           </span>
           <div className="flex items-center gap-2.5">
             <button

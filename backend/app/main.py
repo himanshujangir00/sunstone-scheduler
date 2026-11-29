@@ -348,7 +348,8 @@ async def parse_pdf_resources(
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Failed to read PDF: {exc}") from exc
 
-    rows = parse_pdf_resource_rows(extracted_text, resource_type)
+    parsed = parse_pdf_resource_rows(extracted_text, resource_type)
+    rows = parsed["rows"]
     valid_items = [r["record"] for r in rows if r["valid"]]
 
     saved_count = 0
@@ -366,6 +367,8 @@ async def parse_pdf_resources(
         "resource_type": resource_type,
         "extracted_text": extracted_text,
         "rows": rows,
+        "detected_mapping": parsed["detected_mapping"],
+        "max_columns": parsed["max_columns"],
         "valid_count": len(valid_items),
         "saved_count": saved_count,
     }

@@ -358,6 +358,26 @@ def test_pdf_upload_parse_and_import():
     assert payload["valid_count"] == 2
     assert payload["rows"][0]["record"]["name"] == "LH-401"
     assert payload["rows"][1]["record"]["type"] == "Lab"
+    assert len(payload["rows"][0]["raw_cells"]) == 5
+    assert payload["max_columns"] == 5
+
+    # Also test unstructured PDF lines (no strict tabular header)
+    unstructured_pdf = _build_minimal_pdf(
+        [
+            "1. Dr. Neha Kulkarni (neha@sunstone.edu.in)",
+            "- Prof. Arjun Nair - Management - Visiting",
+        ]
+    )
+    res_unstructured = client.post(
+        "/api/resources/parse-pdf",
+        data={"resource_type": "faculty", "auto_save": "false"},
+        files={"file": ("roster.pdf", unstructured_pdf, "application/pdf")},
+    )
+    assert res_unstructured.status_code == 200
+    u_payload = res_unstructured.json()
+    assert u_payload["valid_count"] == 2
+    assert u_payload["rows"][0]["record"]["email"] == "neha@sunstone.edu.in"
+    assert u_payload["rows"][0]["record"]["name"] == "Dr. Neha Kulkarni"
 
     # Save parsed preview rows via bulk-import
     save_res = client.post(
