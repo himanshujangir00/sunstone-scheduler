@@ -10,8 +10,10 @@ import {
   Edit3,
   Check,
   X,
+  FileSpreadsheet,
 } from "lucide-react";
 import { api } from "../api/client";
+import BulkImportModal from "./BulkImportModal";
 
 const RESOURCE_TABS = [
   { id: "faculty", label: "Faculty", icon: Users },
@@ -24,6 +26,7 @@ const RESOURCE_TABS = [
 export default function ResourceManager({ state, onRefresh, notify }) {
   const [subTab, setSubTab] = useState("faculty");
   const [busy, setBusy] = useState(false);
+  const [showBulkImport, setShowBulkImport] = useState(false);
 
   // Faculty state
   const [facForm, setFacForm] = useState({
@@ -294,25 +297,36 @@ export default function ResourceManager({ state, onRefresh, notify }) {
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-1.5 bg-slate-200/70 p-1 rounded-xl">
-          {RESOURCE_TABS.map((tab) => {
-            const Icon = tab.icon;
-            const active = subTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                onClick={() => setSubTab(tab.id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
-                  active
-                    ? "bg-sunstone-navy text-sunstone-gold shadow-sm"
-                    : "text-slate-600 hover:text-sunstone-navy"
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                {tab.label}
-              </button>
-            );
-          })}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setShowBulkImport(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sunstone-gold hover:bg-sunstone-gold-hover text-sunstone-navy text-xs font-bold shadow-xs transition"
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            Bulk Import
+          </button>
+
+          <div className="flex flex-wrap gap-1.5 bg-slate-200/70 p-1 rounded-xl">
+            {RESOURCE_TABS.map((tab) => {
+              const Icon = tab.icon;
+              const active = subTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  onClick={() => setSubTab(tab.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                    active
+                      ? "bg-sunstone-navy text-sunstone-gold shadow-sm"
+                      : "text-slate-600 hover:text-sunstone-navy"
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
@@ -1130,6 +1144,15 @@ export default function ResourceManager({ state, onRefresh, notify }) {
           </div>
         </div>
       )}
+      <BulkImportModal
+        isOpen={showBulkImport}
+        onClose={() => setShowBulkImport(false)}
+        initialResourceType={
+          subTab === "rooms" || subTab === "batches" ? subTab : "faculty"
+        }
+        onSuccess={onRefresh}
+        notify={notify}
+      />
     </div>
   );
 }

@@ -68,6 +68,12 @@ export const api = {
   deleteSlot: (id) =>
     request(`/slots/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
+  bulkImportResources: (payload) =>
+    request("/resources/bulk-import", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
   // Scheduler & DnD Validation
   generateTimetable: (payload = {}) =>
     request("/schedule/generate", {

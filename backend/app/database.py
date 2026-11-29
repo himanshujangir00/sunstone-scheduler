@@ -73,7 +73,8 @@ def normalize_database_url(
 
     Returns `(sqlalchemy_url, connect_args, backend_name)`:
     - Empty/None -> local SQLite at `fallback_db_path`
-    - `postgres://...` -> normalized to `postgresql://...`
+    - `postgres://...` / `postgresql://...` -> normalized to `postgresql+psycopg://...`
+      (uses `psycopg` v3 driver, compatible with Python 3.14 on Render)
     - Remote PostgreSQL hosts (e.g. Neon) without an explicit `sslmode` query
       parameter automatically receive `sslmode="require"` in `connect_args`.
     """
@@ -82,11 +83,15 @@ def normalize_database_url(
         sqlite_url = f"sqlite:///{fallback_db_path.resolve().as_posix()}"
         return sqlite_url, {"check_same_thread": False}, "sqlite"
 
-    if cleaned.startswith("postgres://"):
-        cleaned = "postgresql://" + cleaned[len("postgres://") :]
-
     if cleaned.startswith("sqlite"):
         return cleaned, {"check_same_thread": False}, "sqlite"
+
+    if cleaned.startswith("postgres://"):
+        cleaned = "postgresql+psycopg://" + cleaned[len("postgres://") :]
+    elif cleaned.startswith("postgresql://"):
+        cleaned = "postgresql+psycopg://" + cleaned[len("postgresql://") :]
+    elif cleaned.startswith("postgresql+psycopg2://"):
+        cleaned = "postgresql+psycopg://" + cleaned[len("postgresql+psycopg2://") :]
 
     parsed = urlsplit(cleaned)
     query_params = dict(parse_qsl(parsed.query, keep_blank_values=True))
@@ -183,6 +188,28 @@ class Database:
         )
         with self.engine.begin() as conn:
             conn.execute(stmt)
+
+    def bulk_upsert_kind(
+        self, kind: str, items: list, replace_existing: bool = False
+    ) -> list:
+        """Atomically persist a batch of resources in one SQLAlchemy transaction."""
+        base_seq = self._next_seq()
+        with self.engine.begin() as conn:
+            if replace_existing:
+                conn.execute(delete(resources_table).where(resources_table.c.kind == kind))
+            for idx, model_obj in enumerate(items):
+                ins = self._dialect_insert(resources_table).values(
+                    kind=kind,
+                    id=model_obj.id,
+                    payload=model_obj.model_dump_json(),
+                    seq=base_seq + idx,
+                )
+                stmt = ins.on_conflict_do_update(
+                    index_elements=["kind", "id"],
+                    set_={"payload": ins.excluded.payload},
+                )
+                conn.execute(stmt)
+        return items
 
     def _delete_kind(self, kind: str, item_id: str) -> None:
         stmt = delete(resources_table).where(

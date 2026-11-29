@@ -198,3 +198,15 @@ class AffectedClassSubstitution(BaseModel):
 class AssignSubstituteRequest(BaseModel):
     entry_id: str
     substitute_faculty_id: str
+
+
+class BulkImportRequest(BaseModel):
+    resource_type: Literal["faculty", "rooms", "batches"]
+    items: list[dict] = Field(default_factory=list)
+    replace_existing: bool = False
+
+
+class BulkImportResponse(BaseModel):
+    resource_type: Literal["faculty", "rooms", "batches"]
+    imported_count: int
+    items: list[dict]

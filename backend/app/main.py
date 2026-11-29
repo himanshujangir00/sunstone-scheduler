@@ -18,6 +18,8 @@ from .models import (
     ApplyMoveRequest,
     AssignSubstituteRequest,
     Batch,
+    BulkImportRequest,
+    BulkImportResponse,
     Faculty,
     GenerateRequest,
     GenerateResponse,
@@ -186,6 +188,127 @@ def save_slot(item: TimeSlot):
 def remove_slot(slot_id: str):
     db.delete_slot(slot_id)
     return {"deleted": slot_id}
+
+
+def _normalize_room_type(raw_type: Optional[str]) -> str:
+    val = (raw_type or "Lecture Hall").strip().lower()
+    if "lab" in val:
+        return "Lab"
+    if "seminar" in val or "auditorium" in val:
+        return "Seminar Hall"
+    return "Lecture Hall"
+
+
+def _parse_bool(val) -> bool:
+    if isinstance(val, bool):
+        return val
+    return str(val or "").strip().lower() in ("true", "1", "yes", "y", "visiting")
+
+
+def _parse_tags(val) -> list[str]:
+    if isinstance(val, list):
+        return [str(x).strip() for x in val if str(x).strip()]
+    raw = str(val or "").strip()
+    if not raw:
+        return []
+    sep = ";" if ";" in raw else ("|" if "|" in raw else ",")
+    return [x.strip() for x in raw.split(sep) if x.strip()]
+
+
+@app.post("/api/resources/bulk-import", response_model=BulkImportResponse)
+def bulk_import_resources(req: BulkImportRequest):
+    """Validate and bulk-persist Faculty, Rooms, or Batches to PostgreSQL/SQLite."""
+    if not req.items:
+        raise HTTPException(status_code=400, detail="No rows provided for import.")
+
+    validated = []
+    errors: list[str] = []
+
+    if req.resource_type == "faculty":
+        existing_by_name = {f.name.strip().lower(): f.id for f in db.list_faculty()}
+        for idx, row in enumerate(req.items, start=1):
+            name = str(row.get("name") or "").strip()
+            if not name:
+                errors.append(f"Row {idx}: Faculty name is required.")
+                continue
+            item_id = str(row.get("id") or "").strip() or existing_by_name.get(name.lower()) or f"f-{uuid.uuid4().hex[:6]}"
+            try:
+                max_hrs = int(float(row.get("max_hours_per_week") or 18))
+                validated.append(
+                    Faculty(
+                        id=item_id,
+                        name=name,
+                        email=str(row.get("email") or "").strip(),
+                        department=str(row.get("department") or "Computer Science").strip() or "Computer Science",
+                        designation=str(row.get("designation") or "Assistant Professor").strip() or "Assistant Professor",
+                        is_visiting=_parse_bool(row.get("is_visiting")),
+                        max_hours_per_week=max(1, min(60, max_hrs)),
+                        availability=_parse_tags(row.get("availability")),
+                        preferred_slots=_parse_tags(row.get("preferred_slots")),
+                        expertise_tags=_parse_tags(row.get("expertise_tags")),
+                    )
+                )
+            except Exception as exc:
+                errors.append(f"Row {idx} ({name}): {exc}")
+        db_kind = "faculty"
+
+    elif req.resource_type == "rooms":
+        existing_by_name = {r.name.strip().lower(): r.id for r in db.list_rooms()}
+        for idx, row in enumerate(req.items, start=1):
+            name = str(row.get("name") or "").strip()
+            if not name:
+                errors.append(f"Row {idx}: Room name is required.")
+                continue
+            item_id = str(row.get("id") or "").strip() or existing_by_name.get(name.lower()) or f"r-{uuid.uuid4().hex[:6]}"
+            try:
+                cap = int(float(row.get("capacity") or 60))
+                validated.append(
+                    Room(
+                        id=item_id,
+                        name=name,
+                        capacity=max(1, cap),
+                        type=_normalize_room_type(row.get("type")),  # type: ignore[arg-type]
+                        building=str(row.get("building") or "Sunstone Tech Tower").strip() or "Sunstone Tech Tower",
+                        equipment=_parse_tags(row.get("equipment")),
+                    )
+                )
+            except Exception as exc:
+                errors.append(f"Row {idx} ({name}): {exc}")
+        db_kind = "room"
+
+    else:  # batches
+        existing_by_name = {b.name.strip().lower(): b.id for b in db.list_batches()}
+        for idx, row in enumerate(req.items, start=1):
+            name = str(row.get("name") or "").strip()
+            if not name:
+                errors.append(f"Row {idx}: Batch name is required.")
+                continue
+            item_id = str(row.get("id") or "").strip() or existing_by_name.get(name.lower()) or f"b-{uuid.uuid4().hex[:6]}"
+            try:
+                sem = int(float(row.get("semester") or 1))
+                size = int(float(row.get("size") or 60))
+                validated.append(
+                    Batch(
+                        id=item_id,
+                        name=name,
+                        program=str(row.get("program") or "B.Tech").strip() or "B.Tech",
+                        semester=max(1, sem),
+                        size=max(1, size),
+                    )
+                )
+            except Exception as exc:
+                errors.append(f"Row {idx} ({name}): {exc}")
+        db_kind = "batch"
+
+    if errors:
+        raise HTTPException(status_code=422, detail={"reasons": errors})
+
+    db.bulk_upsert_kind(db_kind, validated, replace_existing=req.replace_existing)
+    return BulkImportResponse(
+        resource_type=req.resource_type,
+        imported_count=len(validated),
+        items=[item.model_dump() for item in validated],
+    )
 
 
 # ---------------- Scheduling & DnD Validation ----------------

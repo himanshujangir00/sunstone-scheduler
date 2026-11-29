@@ -203,11 +203,11 @@ def test_database_url_normalization_and_sqlite_persistence(tmp_path):
     assert args == {"check_same_thread": False}
     assert backend == "sqlite"
 
-    # 2. postgres:// is normalized to postgresql:// and Neon remote host gets sslmode=require
+    # 2. postgres:// is normalized to postgresql+psycopg:// and Neon remote host gets sslmode=require
     pg_url, pg_args, pg_backend = normalize_database_url(
         "postgres://user:pass@ep-cool-rain-123.us-east-2.aws.neon.tech/neondb"
     )
-    assert pg_url.startswith("postgresql://")
+    assert pg_url.startswith("postgresql+psycopg://")
     assert pg_args.get("sslmode") == "require"
     assert pg_backend == "postgresql"
 
@@ -215,14 +215,16 @@ def test_database_url_normalization_and_sqlite_persistence(tmp_path):
     neon_url, neon_args, neon_backend = normalize_database_url(
         "postgresql://user:pass@ep-cool-rain-123.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
     )
+    assert neon_url.startswith("postgresql+psycopg://")
     assert "sslmode=require" in neon_url
     assert "sslmode" not in neon_args
     assert neon_backend == "postgresql"
 
-    # 4. SQLAlchemy PostgreSQL engine initializes cleanly with psycopg2 driver
+    # 4. SQLAlchemy PostgreSQL engine initializes cleanly with psycopg v3 driver
     from sqlalchemy import create_engine
     pg_engine = create_engine(pg_url, connect_args=pg_args, pool_pre_ping=True)
     assert pg_engine.dialect.name == "postgresql"
+    assert pg_engine.dialect.driver == "psycopg"
 
     # 5. Full CRUD persistence in SQLite fallback
     local_db = Database(db_path=tmp_path / "test_timetable.db")
@@ -235,3 +237,62 @@ def test_database_url_normalization_and_sqlite_persistence(tmp_path):
     assert any(b.id == "b-test" for b in local_db.list_batches())
     local_db.delete_batch("b-test")
     assert all(b.id != "b-test" for b in local_db.list_batches())
+
+
+def test_bulk_import_resources_endpoint():
+    client = TestClient(app)
+    client.post("/api/preset/sunstone?auto_generate=false")
+
+    # Bulk import 2 faculty
+    res_fac = client.post(
+        "/api/resources/bulk-import",
+        json={
+            "resource_type": "faculty",
+            "items": [
+                {
+                    "name": "Dr. Kavita Iyer",
+                    "email": "kavita@sunstone.edu.in",
+                    "department": "Computer Science",
+                    "is_visiting": "false",
+                    "max_hours_per_week": "16",
+                    "expertise_tags": "Algorithms; Python",
+                }
+            ],
+        },
+    )
+    assert res_fac.status_code == 200
+    assert res_fac.json()["imported_count"] == 1
+
+    # Bulk import 1 room & 1 batch
+    res_room = client.post(
+        "/api/resources/bulk-import",
+        json={
+            "resource_type": "rooms",
+            "items": [
+                {
+                    "name": "Cyber Lab",
+                    "type": "lab",
+                    "capacity": "60",
+                    "building": "Innovation Wing",
+                    "equipment": "60x Linux; Cisco",
+                }
+            ],
+        },
+    )
+    assert res_room.status_code == 200
+    assert res_room.json()["items"][0]["type"] == "Lab"
+
+    res_batch = client.post(
+        "/api/resources/bulk-import",
+        json={
+            "resource_type": "batches",
+            "items": [
+                {"name": "MCA Sem-1", "program": "MCA", "semester": "1", "size": "50"}
+            ],
+        },
+    )
+    assert res_batch.status_code == 200
+    assert res_batch.json()["imported_count"] == 1
+
+    # Restore clean preset after test
+    client.post("/api/preset/sunstone?auto_generate=true")
