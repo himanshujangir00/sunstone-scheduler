@@ -52,11 +52,12 @@ function readCachedSnapshot() {
 function writeCachedSnapshot(stateData, analyticsData) {
   if (typeof window === "undefined") return;
   try {
+    const existing = readCachedSnapshot();
     window.localStorage.setItem(
       CACHE_KEY,
       JSON.stringify({
         state: stateData,
-        analytics: analyticsData,
+        analytics: analyticsData ?? existing?.analytics ?? null,
         cachedAt: Date.now(),
       })
     );
@@ -115,14 +116,60 @@ export default function App() {
       setIsWakingUp(true);
     }, 2500);
 
+    const isNotFoundError = (err) =>
+      err?.status === 404 ||
+      String(err?.message || "").toLowerCase().includes("not found") ||
+      String(err?.message || "").includes("404");
+
+    const isNetworkOrTimeoutError = (err) =>
+      Boolean(err?.isNetworkError || err?.isTimeout || err?.name === "TypeError");
+
     const attemptBootstrap = async () => {
       try {
         const boot = await api.getBootstrap();
         return { fullState: boot.state, analyticsData: boot.analytics };
       } catch (bootErr) {
-        if (String(bootErr?.message || "").includes("404")) {
-          const [s, a] = await Promise.all([api.getState(), api.getAnalytics()]);
-          return { fullState: s, analyticsData: a };
+        if (isNotFoundError(bootErr)) {
+          try {
+            const [s, a] = await Promise.all([api.getState(), api.getAnalytics()]);
+            return { fullState: s, analyticsData: a };
+          } catch (stateErr) {
+            if (isNotFoundError(stateErr)) {
+              try {
+                const res = await api.getResources();
+                return {
+                  fullState: {
+                    days: res.days || [],
+                    slots: res.slots || [],
+                    batches: res.batches || [],
+                    rooms: res.rooms || [],
+                    faculty: res.faculty || [],
+                    subjects: res.subjects || [],
+                    entries: [],
+                  },
+                  analyticsData: null,
+                };
+              } catch (resErr) {
+                if (isNotFoundError(resErr)) {
+                  const faculty = await api.getFaculty();
+                  return {
+                    fullState: {
+                      days: [],
+                      slots: [],
+                      batches: [],
+                      rooms: [],
+                      faculty: Array.isArray(faculty) ? faculty : [],
+                      subjects: [],
+                      entries: [],
+                    },
+                    analyticsData: null,
+                  };
+                }
+                throw resErr;
+              }
+            }
+            throw stateErr;
+          }
         }
         throw bootErr;
       }
@@ -136,7 +183,7 @@ export default function App() {
           data = await attemptBootstrap();
           break;
         } catch (err) {
-          if (attempt < maxAttempts) {
+          if (attempt < maxAttempts && (isNetworkOrTimeoutError(err) || err?.status >= 500)) {
             await new Promise((r) => setTimeout(r, 3500));
             continue;
           }
@@ -146,15 +193,21 @@ export default function App() {
 
       if (data) {
         setState(data.fullState);
-        setAnalytics(data.analyticsData);
+        if (data.analyticsData) {
+          setAnalytics(data.analyticsData);
+        }
         setHasCachedData(true);
         writeCachedSnapshot(data.fullState, data.analyticsData);
         setBackendError("");
       }
     } catch (err) {
-      setBackendError(
-        err.message || "Server is still starting up or unreachable."
-      );
+      if (isNetworkOrTimeoutError(err) || !err?.status || err.status >= 500) {
+        setBackendError(
+          err?.message || "Server is still starting up or unreachable."
+        );
+      } else if (!isNotFoundError(err)) {
+        setBackendError(err?.message || "Failed to load timetable data.");
+      }
     } finally {
       clearTimeout(wakeTimer);
       setIsSyncing(false);

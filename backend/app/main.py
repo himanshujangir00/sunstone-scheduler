@@ -180,6 +180,7 @@ def _compute_bootstrap_payload() -> dict:
     }
 
 
+@app.get("/health")
 @app.get("/api/health")
 def health():
     return {
@@ -193,6 +194,27 @@ def health():
 def get_bootstrap():
     """Single lightweight endpoint returning initial resources, timetable, and analytics."""
     return _compute_bootstrap_payload()
+
+
+@app.get("/api/resources")
+def get_resources():
+    """Return campus resources (days, slots, batches, rooms, faculty, subjects)."""
+    state = _compute_bootstrap_payload()["state"]
+    return {
+        "days": state["days"],
+        "slots": state["slots"],
+        "batches": state["batches"],
+        "rooms": state["rooms"],
+        "faculty": state["faculty"],
+        "subjects": state["subjects"],
+    }
+
+
+@app.get("/api/faculty")
+def list_faculty():
+    """Return all faculty records."""
+    _ensure_initialized()
+    return db.list_faculty()
 
 
 @app.get("/api/state")

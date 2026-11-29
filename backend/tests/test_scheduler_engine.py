@@ -183,9 +183,23 @@ def test_fastapi_endpoints_end_to_end():
     assert data["stats"]["conflict_score"] == 0
     assert len(data["entries"]) > 20
 
+    res_root_health = client.get("/health")
+    assert res_root_health.status_code == 200
+    assert res_root_health.json()["status"] == "ok"
+
     res_health = client.get("/api/health")
     assert res_health.status_code == 200
     assert res_health.json()["status"] == "ok"
+
+    res_resources = client.get("/api/resources")
+    assert res_resources.status_code == 200
+    resources_payload = res_resources.json()
+    assert len(resources_payload["batches"]) == 4
+    assert len(resources_payload["faculty"]) >= 1
+
+    res_faculty = client.get("/api/faculty")
+    assert res_faculty.status_code == 200
+    assert len(res_faculty.json()) == len(resources_payload["faculty"])
 
     res_boot = client.get("/api/bootstrap")
     assert res_boot.status_code == 200

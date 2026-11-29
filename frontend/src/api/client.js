@@ -24,7 +24,13 @@ async function request(path, options = {}) {
     });
   } catch (err) {
     if (err?.name === "AbortError") {
-      throw new Error("Backend request timed out while waking up. Please retry.");
+      const timeoutErr = new Error("Backend request timed out while waking up. Please retry.");
+      timeoutErr.isTimeout = true;
+      timeoutErr.isNetworkError = true;
+      throw timeoutErr;
+    }
+    if (err && typeof err === "object") {
+      err.isNetworkError = true;
     }
     throw err;
   } finally {
@@ -45,7 +51,9 @@ async function request(path, options = {}) {
     } catch {
       // ignore json parse failure
     }
-    throw new Error(message);
+    const httpErr = new Error(message);
+    httpErr.status = res.status;
+    throw httpErr;
   }
 
   const contentType = res.headers.get("content-type") || "";
@@ -59,6 +67,8 @@ export const api = {
   getHealth: () => request("/health"),
   getBootstrap: () => request("/bootstrap"),
   getState: () => request("/state"),
+  getResources: () => request("/resources"),
+  getFaculty: () => request("/faculty"),
   getAnalytics: () => request("/analytics"),
 
   loadSunstonePreset: (autoGenerate = true) =>
