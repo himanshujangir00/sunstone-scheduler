@@ -182,7 +182,11 @@ def remove_room(room_id: str):
 @app.post("/api/slots", response_model=TimeSlot)
 def save_slot(item: TimeSlot):
     if not item.id:
-        item.id = f"S{len(db.list_slots()) + 1}"
+        existing_ids = {s.id for s in db.list_slots()}
+        idx = len(existing_ids) + 1
+        while f"S{idx}" in existing_ids:
+            idx += 1
+        item.id = f"S{idx}"
     return db.upsert_slot(item)
 
 
@@ -258,12 +262,24 @@ def _infer_batch_defaults(name: str) -> tuple[str, int]:
     return program, max(1, semester)
 
 
+def _infer_slot_times(label: str, raw_start: Optional[str], raw_end: Optional[str]) -> tuple[str, str]:
+    start = str(raw_start or "").strip()
+    end = str(raw_end or "").strip()
+    if not (start and end):
+        match = re.search(r"(\d{1,2}:\d{2})\s*[-–to]+\s*(\d{1,2}:\d{2})", label, re.IGNORECASE)
+        if match:
+            s_raw, e_raw = match.group(1), match.group(2)
+            start = start or s_raw.zfill(5)
+            end = end or e_raw.zfill(5)
+    return start or "09:00", end or "10:00"
+
+
 def _validate_and_persist_bulk_items(
-    resource_type: Literal["faculty", "subjects", "rooms", "batches"],
+    resource_type: Literal["faculty", "subjects", "rooms", "batches", "slots"],
     items: list[dict],
     replace_existing: bool = False,
 ) -> BulkImportResponse:
-    """Validate and bulk-persist Faculty, Subjects, Rooms, or Batches to PostgreSQL/SQLite."""
+    """Validate and bulk-persist Faculty, Subjects, Rooms, Batches, or TimeSlots to PostgreSQL/SQLite."""
     if not items:
         raise HTTPException(status_code=400, detail="No rows provided for import.")
 
@@ -364,7 +380,7 @@ def _validate_and_persist_bulk_items(
                 errors.append(f"Row {idx} ({name}): {exc}")
         db_kind = "room"
 
-    else:  # batches
+    elif resource_type == "batches":
         existing_by_name = {b.name.strip().lower(): b.id for b in db.list_batches()}
         for idx, row in enumerate(items, start=1):
             name = str(row.get("name") or "").strip()
@@ -388,6 +404,59 @@ def _validate_and_persist_bulk_items(
             except Exception as exc:
                 errors.append(f"Row {idx} ({name}): {exc}")
         db_kind = "batch"
+
+    else:  # slots
+        existing_slots = db.list_slots()
+        existing_by_label = {s.label.strip().lower(): s.id for s in existing_slots}
+        used_ids = {s.id for s in existing_slots}
+        max_order = max((s.order for s in existing_slots), default=0)
+        next_num = len(existing_slots) + 1
+        for idx, row in enumerate(items, start=1):
+            label = str(row.get("label") or row.get("name") or "").strip()
+            start_t, end_t = _infer_slot_times(label, row.get("start_time"), row.get("end_time"))
+            if not label:
+                label = f"{start_t} - {end_t}"
+            raw_id = str(row.get("id") or "").strip()
+            if raw_id:
+                item_id = raw_id
+            elif label.lower() in existing_by_label:
+                item_id = existing_by_label[label.lower()]
+            else:
+                raw_is_break = row.get("is_break")
+                is_brk_hint = (
+                    _parse_bool(raw_is_break)
+                    if raw_is_break is not None and str(raw_is_break).strip() != ""
+                    else any(w in label.lower() for w in ("lunch", "break", "recess"))
+                )
+                if is_brk_hint and "LUNCH" not in used_ids:
+                    item_id = "LUNCH"
+                else:
+                    while f"S{next_num}" in used_ids:
+                        next_num += 1
+                    item_id = f"S{next_num}"
+                used_ids.add(item_id)
+
+            raw_is_break = row.get("is_break")
+            is_break = (
+                _parse_bool(raw_is_break)
+                if raw_is_break is not None and str(raw_is_break).strip() != ""
+                else any(w in label.lower() for w in ("lunch", "break", "recess"))
+            )
+            try:
+                order_val = int(float(row.get("order") or (max_order + idx)))
+                validated.append(
+                    TimeSlot(
+                        id=item_id,
+                        label=label,
+                        start_time=start_t,
+                        end_time=end_t,
+                        order=max(1, order_val),
+                        is_break=is_break,
+                    )
+                )
+            except Exception as exc:
+                errors.append(f"Row {idx} ({label}): {exc}")
+        db_kind = "slot"
 
     if errors:
         raise HTTPException(status_code=422, detail={"reasons": errors})

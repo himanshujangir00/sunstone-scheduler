@@ -58,6 +58,14 @@ const QUICK_PASTE_CONFIG = {
     buttonLabel: "Submit Rooms",
     unitLabel: "room",
   },
+  slots: {
+    title: "Paste List & Submit — Time Slots",
+    placeholder: "09:00 - 10:00\n10:00 - 11:00\n01:00 - 02:00 (Lunch)",
+    helper:
+      "Paste time slot ranges (one per line, e.g. 09:00 - 10:00 or 01:00 - 02:00 (Lunch)). Break/Lunch keywords are detected automatically.",
+    buttonLabel: "Submit Time Slots",
+    unitLabel: "time slot",
+  },
 };
 
 function parseQuickPasteItems(rawText, resourceType) {
@@ -111,6 +119,21 @@ function parseQuickPasteItems(rawText, resourceType) {
         ...(parts[1] ? { program: parts[1] } : {}),
         ...(parts[2] ? { semester: parts[2] } : {}),
         ...(parts[3] ? { size: parts[3] } : {}),
+      };
+    }
+    if (resourceType === "slots") {
+      // Accepts either "09:00 - 10:00, Break" OR "S1, 09:00 - 10:00"
+      const firstLooksLikeId = /^s\d+$/i.test(parts[0] || "") || /^lunch$/i.test(parts[0] || "");
+      if (firstLooksLikeId && parts[1]) {
+        return {
+          id: parts[0],
+          label: parts[1],
+          ...(parts[2] !== undefined ? { is_break: parts[2] } : {}),
+        };
+      }
+      return {
+        label: parts[0] || "",
+        ...(parts[1] !== undefined ? { is_break: parts[1] } : {}),
       };
     }
     return {
@@ -176,6 +199,7 @@ export default function ResourceManager({ state, onRefresh, notify }) {
     subjects: "",
     batches: "",
     rooms: "",
+    slots: "",
   });
 
   // Inline table row editing state: { kind: "faculty"|"subject"|"batch"|"room", data: {...} } | null
@@ -306,6 +330,18 @@ export default function ResourceManager({ state, onRefresh, notify }) {
             .split(",")
             .map((x) => x.trim())
             .filter(Boolean),
+        });
+      } else if (kind === "slot") {
+        const startT = String(data.start_time || "09:00").trim();
+        const endT = String(data.end_time || "10:00").trim();
+        const label = String(data.label || "").trim() || `${startT} - ${endT}`;
+        await api.saveSlot({
+          ...data,
+          label,
+          start_time: startT,
+          end_time: endT,
+          order: Number(data.order) || 1,
+          is_break: Boolean(data.is_break),
         });
       }
       setInlineEdit(null);
@@ -1710,118 +1746,262 @@ export default function ResourceManager({ state, onRefresh, notify }) {
       {/* ---------------- TIME SLOTS TAB ---------------- */}
       {subTab === "slots" && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <form
-            onSubmit={handleSaveSlot}
-            className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3.5 h-fit"
-          >
-            <h2 className="font-bold text-sm text-slate-900">
-              {slotForm.id ? "Edit Time Slot" : "Add Time Slot"}
-            </h2>
-            <input
-              type="text"
-              placeholder="Label (e.g. 09:00 - 10:00)"
-              value={slotForm.label}
-              onChange={(e) => setSlotForm({ ...slotForm, label: e.target.value })}
-              className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs"
-              required
+          <div className="space-y-4 h-fit">
+            <QuickPasteCard
+              resourceType="slots"
+              value={pasteTexts.slots}
+              onChange={(val) =>
+                setPasteTexts((prev) => ({ ...prev, slots: val }))
+              }
+              onSubmit={() => handleQuickPasteSubmit("slots")}
+              busy={busy}
             />
-            <div className="grid grid-cols-3 gap-2">
-              <input
-                type="text"
-                placeholder="Start (09:00)"
-                value={slotForm.start_time}
-                onChange={(e) =>
-                  setSlotForm({ ...slotForm, start_time: e.target.value })
-                }
-                className="px-2.5 py-2 rounded-lg border border-slate-300 text-xs"
-              />
-              <input
-                type="text"
-                placeholder="End (10:00)"
-                value={slotForm.end_time}
-                onChange={(e) =>
-                  setSlotForm({ ...slotForm, end_time: e.target.value })
-                }
-                className="px-2.5 py-2 rounded-lg border border-slate-300 text-xs"
-              />
-              <input
-                type="number"
-                min={1}
-                placeholder="Order"
-                value={slotForm.order}
-                onChange={(e) =>
-                  setSlotForm({ ...slotForm, order: e.target.value })
-                }
-                className="px-2.5 py-2 rounded-lg border border-slate-300 text-xs"
-              />
-            </div>
-            <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={slotForm.is_break}
-                onChange={(e) =>
-                  setSlotForm({ ...slotForm, is_break: e.target.checked })
-                }
-                className="rounded border-slate-300 text-indigo-600"
-              />
-              Mark as Break / Lunch Period (Blocked from scheduling)
-            </label>
-            <button
-              type="submit"
-              disabled={busy}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-sunstone-gold hover:bg-sunstone-gold-hover text-sunstone-navy text-xs font-bold transition"
+
+            <form
+              onSubmit={handleSaveSlot}
+              className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3"
             >
-              <Plus className="w-3.5 h-3.5" />
-              {slotForm.id ? "Update Slot" : "Add Slot"}
-            </button>
-          </form>
+              <h2 className="font-bold text-sm text-slate-900">
+                Add Single Time Slot
+              </h2>
+              <input
+                type="text"
+                placeholder="Label (e.g. 09:00 - 10:00)"
+                value={slotForm.label}
+                onChange={(e) => setSlotForm({ ...slotForm, label: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs"
+                required
+              />
+              <div className="grid grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  placeholder="Start (09:00)"
+                  value={slotForm.start_time}
+                  onChange={(e) =>
+                    setSlotForm({ ...slotForm, start_time: e.target.value })
+                  }
+                  className="px-2.5 py-2 rounded-lg border border-slate-300 text-xs"
+                />
+                <input
+                  type="text"
+                  placeholder="End (10:00)"
+                  value={slotForm.end_time}
+                  onChange={(e) =>
+                    setSlotForm({ ...slotForm, end_time: e.target.value })
+                  }
+                  className="px-2.5 py-2 rounded-lg border border-slate-300 text-xs"
+                />
+                <input
+                  type="number"
+                  min={1}
+                  placeholder="Order"
+                  value={slotForm.order}
+                  onChange={(e) =>
+                    setSlotForm({ ...slotForm, order: e.target.value })
+                  }
+                  className="px-2.5 py-2 rounded-lg border border-slate-300 text-xs"
+                />
+              </div>
+              <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={slotForm.is_break}
+                  onChange={(e) =>
+                    setSlotForm({ ...slotForm, is_break: e.target.checked })
+                  }
+                  className="rounded border-slate-300 text-indigo-600"
+                />
+                Mark as Break / Lunch Period (Blocked from scheduling)
+              </label>
+              <button
+                type="submit"
+                disabled={busy}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-sunstone-gold hover:bg-sunstone-gold-hover text-sunstone-navy text-xs font-bold transition"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add Slot
+              </button>
+            </form>
+          </div>
 
           <div className="lg:col-span-2 bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden h-fit">
-            <table className="w-full text-xs">
-              <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase">
-                <tr>
-                  <th className="text-left px-4 py-3">Order</th>
-                  <th className="text-left px-4 py-3">Slot ID</th>
-                  <th className="text-left px-4 py-3">Label</th>
-                  <th className="text-left px-4 py-3">Type</th>
-                  <th className="text-right px-4 py-3">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {(state.slots || []).map((sl) => (
-                  <tr key={sl.id} className="hover:bg-slate-50/80">
-                    <td className="px-4 py-3 font-mono text-slate-500">#{sl.order}</td>
-                    <td className="px-4 py-3 font-semibold text-slate-900">{sl.id}</td>
-                    <td className="px-4 py-3 text-slate-700">{sl.label}</td>
-                    <td className="px-4 py-3">
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                          sl.is_break
-                            ? "bg-amber-100 text-amber-800"
-                            : "bg-emerald-50 text-emerald-700"
-                        }`}
-                      >
-                        {sl.is_break ? "Lunch / Break" : "Teaching Slot"}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-right space-x-1">
-                      <button
-                        onClick={() => setSlotForm(sl)}
-                        className="p-1.5 rounded-md text-slate-400 hover:text-indigo-600"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={() => handleDelete("slot", sl.id)}
-                        className="p-1.5 rounded-md text-slate-400 hover:text-rose-600"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </td>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase">
+                  <tr>
+                    <th className="text-left px-4 py-3">Order</th>
+                    <th className="text-left px-4 py-3">Slot ID</th>
+                    <th className="text-left px-4 py-3">Label &amp; Timings</th>
+                    <th className="text-left px-4 py-3">Type</th>
+                    <th className="text-right px-4 py-3">Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {(state.slots || []).map((sl) => {
+                    const isEditing =
+                      inlineEdit?.kind === "slot" && inlineEdit.data.id === sl.id;
+
+                    if (isEditing) {
+                      const d = inlineEdit.data;
+                      return (
+                        <tr key={sl.id} className="bg-amber-50/40">
+                          <td className="px-3 py-2.5">
+                            <input
+                              type="number"
+                              min={1}
+                              value={d.order}
+                              onChange={(e) =>
+                                setInlineEdit({
+                                  ...inlineEdit,
+                                  data: { ...d, order: e.target.value },
+                                })
+                              }
+                              className="w-14 px-2 py-1 rounded border border-slate-300 text-xs font-mono bg-white"
+                            />
+                          </td>
+                          <td className="px-3 py-2.5 font-bold text-sunstone-navy">
+                            {sl.id}
+                          </td>
+                          <td className="px-3 py-2.5 space-y-1.5">
+                            <input
+                              type="text"
+                              value={d.label}
+                              onChange={(e) =>
+                                setInlineEdit({
+                                  ...inlineEdit,
+                                  data: { ...d, label: e.target.value },
+                                })
+                              }
+                              placeholder="Label (e.g. 09:00 - 10:00)"
+                              className="w-full px-2 py-1 rounded border border-slate-300 text-xs font-semibold bg-white"
+                            />
+                            <div className="flex items-center gap-1.5 text-[11px]">
+                              <input
+                                type="text"
+                                value={d.start_time}
+                                onChange={(e) => {
+                                  const nextStart = e.target.value;
+                                  const prevAuto = `${d.start_time} - ${d.end_time}`;
+                                  setInlineEdit({
+                                    ...inlineEdit,
+                                    data: {
+                                      ...d,
+                                      start_time: nextStart,
+                                      label:
+                                        d.label === prevAuto
+                                          ? `${nextStart} - ${d.end_time}`
+                                          : d.label,
+                                    },
+                                  });
+                                }}
+                                placeholder="Start (09:00)"
+                                className="w-20 px-2 py-0.5 rounded border border-slate-300 bg-white font-mono"
+                              />
+                              <span className="text-slate-400">to</span>
+                              <input
+                                type="text"
+                                value={d.end_time}
+                                onChange={(e) => {
+                                  const nextEnd = e.target.value;
+                                  const prevAuto = `${d.start_time} - ${d.end_time}`;
+                                  setInlineEdit({
+                                    ...inlineEdit,
+                                    data: {
+                                      ...d,
+                                      end_time: nextEnd,
+                                      label:
+                                        d.label === prevAuto
+                                          ? `${d.start_time} - ${nextEnd}`
+                                          : d.label,
+                                    },
+                                  });
+                                }}
+                                placeholder="End (10:00)"
+                                className="w-20 px-2 py-0.5 rounded border border-slate-300 bg-white font-mono"
+                              />
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(d.is_break)}
+                                onChange={(e) =>
+                                  setInlineEdit({
+                                    ...inlineEdit,
+                                    data: { ...d, is_break: e.target.checked },
+                                  })
+                                }
+                              />
+                              Lunch / Break
+                            </label>
+                          </td>
+                          <td className="px-3 py-2.5 text-right whitespace-nowrap space-x-1">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={handleSaveInlineRow}
+                              className="p-1.5 rounded-md bg-emerald-600 text-white hover:bg-emerald-500"
+                              title="Save row"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setInlineEdit(null)}
+                              className="p-1.5 rounded-md bg-slate-200 text-slate-700 hover:bg-slate-300"
+                              title="Cancel"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    }
+
+                    return (
+                      <tr key={sl.id} className="hover:bg-slate-50/80">
+                        <td className="px-4 py-3 font-mono text-slate-500">#{sl.order}</td>
+                        <td className="px-4 py-3 font-semibold text-slate-900">{sl.id}</td>
+                        <td className="px-4 py-3">
+                          <div className="font-medium text-slate-800">{sl.label}</div>
+                          <div className="text-[11px] font-mono text-slate-400">
+                            {sl.start_time} – {sl.end_time}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                              sl.is_break
+                                ? "bg-amber-100 text-amber-800"
+                                : "bg-emerald-50 text-emerald-700"
+                            }`}
+                          >
+                            {sl.is_break ? "Lunch / Break" : "Teaching Slot"}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-right space-x-1 whitespace-nowrap">
+                          <button
+                            onClick={() => setInlineEdit({ kind: "slot", data: { ...sl } })}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-indigo-600"
+                            title="Edit inline"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleDelete("slot", sl.id)}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-rose-600"
+                            title="Delete"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}

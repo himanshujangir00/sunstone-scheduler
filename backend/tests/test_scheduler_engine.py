@@ -555,5 +555,38 @@ def test_independent_quick_paste_bulk_import_all_tabs():
     assert res_room.json()["items"][0]["type"] == "Lecture Hall"
     assert res_room.json()["items"][1]["type"] == "Lab"
 
+    # 4. Time Slots: bulk paste & inline update
+    res_slots = client.post(
+        "/api/resources/bulk-import",
+        json={
+            "resource_type": "slots",
+            "items": [
+                {"label": "08:00 - 09:00"},
+                {"label": "05:00 - 06:00 (Evening Break)"},
+            ],
+        },
+    )
+    assert res_slots.status_code == 200
+    slot_items = res_slots.json()["items"]
+    assert len(slot_items) == 2
+    assert slot_items[0]["start_time"] == "08:00" and slot_items[0]["end_time"] == "09:00"
+    assert slot_items[0]["is_break"] is False
+    assert slot_items[1]["is_break"] is True
+
+    # Edit existing slot S1 via POST /api/slots
+    res_slot_edit = client.post(
+        "/api/slots",
+        json={
+            "id": "S1",
+            "label": "09:15 - 10:15",
+            "start_time": "09:15",
+            "end_time": "10:15",
+            "order": 1,
+            "is_break": False,
+        },
+    )
+    assert res_slot_edit.status_code == 200
+    assert res_slot_edit.json()["label"] == "09:15 - 10:15"
+
     # Restore clean preset
     client.post("/api/preset/sunstone?auto_generate=true")
