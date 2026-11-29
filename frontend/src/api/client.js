@@ -2,12 +2,16 @@ const API_ORIGIN = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
 const BASE_URL = API_ORIGIN ? `${API_ORIGIN}/api` : "/api";
 
 async function request(path, options = {}) {
+  const isFormData =
+    typeof FormData !== "undefined" && options.body instanceof FormData;
+  const headers = {
+    ...(isFormData ? {} : { "Content-Type": "application/json" }),
+    ...(options.headers || {}),
+  };
+
   const res = await fetch(`${BASE_URL}${path}`, {
-    headers: {
-      "Content-Type": "application/json",
-      ...(options.headers || {}),
-    },
     ...options,
+    headers,
   });
 
   if (!res.ok) {
@@ -73,6 +77,16 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+
+  parsePdfResources: (file, resourceType) => {
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("resource_type", resourceType);
+    return request("/resources/parse-pdf", {
+      method: "POST",
+      body: formData,
+    });
+  },
 
   // Scheduler & DnD Validation
   generateTimetable: (payload = {}) =>

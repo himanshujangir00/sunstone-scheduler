@@ -5,12 +5,14 @@ import {
   ClipboardPaste,
   Download,
   FileSpreadsheet,
+  FileText,
   Users,
   Building2,
   GraduationCap,
   CheckCircle2,
   AlertCircle,
   Sparkles,
+  Loader2,
 } from "lucide-react";
 import { api } from "../api/client";
 
@@ -53,8 +55,10 @@ const RESOURCE_SCHEMAS = {
       faculty_name: "name",
       full_name: "name",
       professor: "name",
+      faculty: "name",
       email: "email",
       mail: "email",
+      email_id: "email",
       department: "department",
       dept: "department",
       designation: "designation",
@@ -96,8 +100,10 @@ const RESOURCE_SCHEMAS = {
       name: "name",
       room_name: "name",
       room: "name",
+      hall: "name",
       type: "type",
       room_type: "type",
+      category: "type",
       capacity: "capacity",
       seats: "capacity",
       cap: "capacity",
@@ -170,7 +176,6 @@ function parseTabularText(rawText, resourceType) {
     .filter(Boolean);
   if (lines.length === 0) return [];
 
-  // Detect tab-delimited paste from Excel / Google Sheets vs CSV
   const delimiter = lines[0].includes("\t") ? "\t" : ",";
   const firstCells = parseDelimitedLine(lines[0], delimiter);
   const normalizedFirst = firstCells.map((c) =>
@@ -195,7 +200,6 @@ function parseTabularText(rawText, resourceType) {
       }
     });
 
-    // Validate row client-side for live preview
     const errors = [];
     if (!String(record.name || "").trim()) {
       errors.push("Missing name");
@@ -251,7 +255,14 @@ export default function BulkImportModal({
   );
   const [importTab, setImportTab] = useState("csv");
   const [csvText, setCsvText] = useState("");
-  const [csvFilename, setCsvFilename] = useState("");
+  const [uploadedFilename, setUploadedFilename] = useState("");
+  const [uploadedKind, setUploadedKind] = useState(""); // "csv" | "pdf"
+  const [pdfFile, setPdfFile] = useState(null);
+  const [pdfRows, setPdfRows] = useState([]);
+  const [pdfExtractedText, setPdfExtractedText] = useState("");
+  const [pdfPages, setPdfPages] = useState(0);
+  const [showRawPdfText, setShowRawPdfText] = useState(false);
+  const [extractingPdf, setExtractingPdf] = useState(false);
   const [pasteText, setPasteText] = useState("");
   const [saving, setSaving] = useState(false);
   const fileInputRef = useRef(null);
@@ -263,12 +274,15 @@ export default function BulkImportModal({
   }, [isOpen, initialResourceType]);
 
   const schema = RESOURCE_SCHEMAS[resourceType];
-  const activeRawText = importTab === "csv" ? csvText : pasteText;
 
-  const parsedRows = useMemo(
-    () => parseTabularText(activeRawText, resourceType),
-    [activeRawText, resourceType]
-  );
+  const parsedRows = useMemo(() => {
+    if (importTab === "csv") {
+      return uploadedKind === "pdf"
+        ? pdfRows
+        : parseTabularText(csvText, resourceType);
+    }
+    return parseTabularText(pasteText, resourceType);
+  }, [importTab, uploadedKind, pdfRows, csvText, pasteText, resourceType]);
 
   const validRows = useMemo(() => parsedRows.filter((r) => r.valid), [parsedRows]);
   const invalidCount = parsedRows.length - validRows.length;
@@ -294,15 +308,73 @@ export default function BulkImportModal({
     notify?.(`Downloaded ${schema.templateFilename}`, "success");
   }
 
-  function handleFileChange(e) {
+  async function extractPdfForType(file, targetType) {
+    setExtractingPdf(true);
+    try {
+      const res = await api.parsePdfResources(file, targetType);
+      setPdfRows(res.rows || []);
+      setPdfExtractedText(res.extracted_text || "");
+      setPdfPages(res.pages || 1);
+      if ((res.rows || []).length === 0) {
+        notify?.(
+          "No tabular rows detected in PDF. You can inspect the extracted text or switch to Quick Paste.",
+          "error"
+        );
+      } else {
+        notify?.(
+          `Extracted ${res.valid_count} valid row(s) from ${file.name} (${res.pages} page${
+            res.pages === 1 ? "" : "s"
+          }).`,
+          "success"
+        );
+      }
+    } catch (err) {
+      setPdfRows([]);
+      setPdfExtractedText("");
+      notify?.(err.message, "error");
+    } finally {
+      setExtractingPdf(false);
+    }
+  }
+
+  async function handleFileChange(e) {
     const file = e.target.files?.[0];
     if (!file) return;
-    setCsvFilename(file.name);
-    const reader = new FileReader();
-    reader.onload = () => {
-      setCsvText(String(reader.result || ""));
-    };
-    reader.readAsText(file);
+    setUploadedFilename(file.name);
+    setShowRawPdfText(false);
+
+    const isPdf =
+      file.name.toLowerCase().endsWith(".pdf") ||
+      file.type === "application/pdf";
+
+    if (isPdf) {
+      setUploadedKind("pdf");
+      setCsvText("");
+      setPdfFile(file);
+      await extractPdfForType(file, resourceType);
+    } else {
+      setUploadedKind("csv");
+      setPdfFile(null);
+      setPdfRows([]);
+      setPdfExtractedText("");
+      const reader = new FileReader();
+      reader.onload = () => {
+        setCsvText(String(reader.result || ""));
+      };
+      reader.readAsText(file);
+    }
+  }
+
+  async function handleResourceTypeSwitch(nextType) {
+    setResourceType(nextType);
+    if (importTab === "csv" && uploadedKind === "pdf" && pdfFile) {
+      await extractPdfForType(pdfFile, nextType);
+    }
+  }
+
+  function handleMovePdfTextToPaste() {
+    setPasteText(pdfExtractedText);
+    setImportTab("paste");
   }
 
   function handleLoadSamplePaste() {
@@ -331,7 +403,11 @@ export default function BulkImportModal({
         "success"
       );
       setCsvText("");
-      setCsvFilename("");
+      setUploadedFilename("");
+      setUploadedKind("");
+      setPdfFile(null);
+      setPdfRows([]);
+      setPdfExtractedText("");
       setPasteText("");
       onClose();
     } catch (err) {
@@ -355,7 +431,7 @@ export default function BulkImportModal({
                 Bulk Import Campus Resources
               </h2>
               <p className="text-xs text-amber-200/90">
-                Upload CSV files or paste Excel / Google Sheets tables with live validation
+                Upload .csv or .pdf files, or paste Excel / Google Sheets tables with live validation
               </p>
             </div>
           </div>
@@ -381,7 +457,7 @@ export default function BulkImportModal({
                   <button
                     key={key}
                     type="button"
-                    onClick={() => setResourceType(key)}
+                    onClick={() => handleResourceTypeSwitch(key)}
                     className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition ${
                       active
                         ? "bg-sunstone-navy text-sunstone-gold shadow-xs"
@@ -406,7 +482,7 @@ export default function BulkImportModal({
                 }`}
               >
                 <Upload className="w-3.5 h-3.5" />
-                CSV Upload
+                CSV / PDF Upload
               </button>
               <button
                 type="button"
@@ -454,33 +530,75 @@ export default function BulkImportModal({
             )}
           </div>
 
-          {/* Tab 1: CSV Upload */}
+          {/* Tab 1: CSV / PDF Upload */}
           {importTab === "csv" && (
             <div className="space-y-3">
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".csv,text/csv"
+                accept=".csv,.pdf,text/csv,application/pdf"
                 onChange={handleFileChange}
                 className="hidden"
               />
               <button
                 type="button"
+                disabled={extractingPdf}
                 onClick={() => fileInputRef.current?.click()}
-                className="w-full rounded-2xl border-2 border-dashed border-slate-300 hover:border-sunstone-gold bg-slate-50/70 hover:bg-amber-50/30 p-7 text-center transition flex flex-col items-center gap-2"
+                className="w-full rounded-2xl border-2 border-dashed border-slate-300 hover:border-sunstone-gold bg-slate-50/70 hover:bg-amber-50/30 p-7 text-center transition flex flex-col items-center gap-2 disabled:opacity-60"
               >
                 <div className="p-3 rounded-xl bg-sunstone-navy text-sunstone-gold">
-                  <Upload className="w-6 h-6" />
+                  {extractingPdf ? (
+                    <Loader2 className="w-6 h-6 animate-spin" />
+                  ) : uploadedKind === "pdf" ? (
+                    <FileText className="w-6 h-6" />
+                  ) : (
+                    <Upload className="w-6 h-6" />
+                  )}
                 </div>
                 <div className="text-sm font-bold text-sunstone-navy">
-                  {csvFilename
-                    ? `Selected: ${csvFilename}`
-                    : `Click to choose a .csv file for ${schema.label}`}
+                  {extractingPdf
+                    ? "Extracting text and parsing rows from PDF..."
+                    : uploadedFilename
+                    ? `Selected: ${uploadedFilename}${
+                        uploadedKind === "pdf" && pdfPages
+                          ? ` (${pdfPages} page${pdfPages === 1 ? "" : "s"})`
+                          : ""
+                      }`
+                    : `Click to choose a .csv or .pdf file for ${schema.label}`}
                 </div>
                 <p className="text-xs text-slate-500">
-                  Supports standard UTF-8 CSV exported from Excel, Google Sheets, or campus ERP.
+                  Supports UTF-8 CSV files and tabular PDF rosters/directories (text extracted on server).
                 </p>
               </button>
+
+              {uploadedKind === "pdf" && pdfExtractedText && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setShowRawPdfText((v) => !v)}
+                      className="font-semibold text-sunstone-navy hover:text-sunstone-gold-hover underline underline-offset-2"
+                    >
+                      {showRawPdfText
+                        ? "Hide Raw Extracted PDF Text"
+                        : "Inspect Raw Extracted PDF Text"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleMovePdfTextToPaste}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:border-sunstone-gold text-sunstone-navy font-semibold"
+                    >
+                      <ClipboardPaste className="w-3.5 h-3.5 text-sunstone-gold-hover" />
+                      Edit Extracted Text in Quick Paste
+                    </button>
+                  </div>
+                  {showRawPdfText && (
+                    <pre className="max-h-36 overflow-auto rounded-lg bg-white border border-slate-200 p-2.5 text-[11px] font-mono text-slate-700 whitespace-pre-wrap">
+                      {pdfExtractedText}
+                    </pre>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -526,7 +644,7 @@ export default function BulkImportModal({
             {parsedRows.length === 0 ? (
               <div className="rounded-xl border border-slate-200 bg-slate-50 py-8 text-center text-xs text-slate-400">
                 {importTab === "csv"
-                  ? "Upload a .csv file above to preview records before importing."
+                  ? "Upload a .csv or .pdf file above to preview records before importing."
                   : "Paste tabular rows above to preview records in real time."}
               </div>
             ) : (
@@ -594,7 +712,7 @@ export default function BulkImportModal({
             </button>
             <button
               type="button"
-              disabled={saving || validRows.length === 0}
+              disabled={saving || extractingPdf || validRows.length === 0}
               onClick={handleSaveImport}
               className="inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-sunstone-gold hover:bg-sunstone-gold-hover disabled:opacity-50 text-sunstone-navy text-xs font-bold shadow-sm transition"
             >

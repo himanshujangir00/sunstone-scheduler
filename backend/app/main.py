@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import Literal, Optional
 import uuid
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 
 from .database import Database
 from .engine.constraints import entry_occupied_slots
 from .engine.scheduler import SchedulerEngine
+from .pdf_parser import extract_pdf_text, parse_pdf_resource_rows
 from .models import (
     AffectedClassSubstitution,
     ApplyMoveRequest,
@@ -215,18 +216,21 @@ def _parse_tags(val) -> list[str]:
     return [x.strip() for x in raw.split(sep) if x.strip()]
 
 
-@app.post("/api/resources/bulk-import", response_model=BulkImportResponse)
-def bulk_import_resources(req: BulkImportRequest):
+def _validate_and_persist_bulk_items(
+    resource_type: Literal["faculty", "rooms", "batches"],
+    items: list[dict],
+    replace_existing: bool = False,
+) -> BulkImportResponse:
     """Validate and bulk-persist Faculty, Rooms, or Batches to PostgreSQL/SQLite."""
-    if not req.items:
+    if not items:
         raise HTTPException(status_code=400, detail="No rows provided for import.")
 
     validated = []
     errors: list[str] = []
 
-    if req.resource_type == "faculty":
+    if resource_type == "faculty":
         existing_by_name = {f.name.strip().lower(): f.id for f in db.list_faculty()}
-        for idx, row in enumerate(req.items, start=1):
+        for idx, row in enumerate(items, start=1):
             name = str(row.get("name") or "").strip()
             if not name:
                 errors.append(f"Row {idx}: Faculty name is required.")
@@ -252,9 +256,9 @@ def bulk_import_resources(req: BulkImportRequest):
                 errors.append(f"Row {idx} ({name}): {exc}")
         db_kind = "faculty"
 
-    elif req.resource_type == "rooms":
+    elif resource_type == "rooms":
         existing_by_name = {r.name.strip().lower(): r.id for r in db.list_rooms()}
-        for idx, row in enumerate(req.items, start=1):
+        for idx, row in enumerate(items, start=1):
             name = str(row.get("name") or "").strip()
             if not name:
                 errors.append(f"Row {idx}: Room name is required.")
@@ -278,7 +282,7 @@ def bulk_import_resources(req: BulkImportRequest):
 
     else:  # batches
         existing_by_name = {b.name.strip().lower(): b.id for b in db.list_batches()}
-        for idx, row in enumerate(req.items, start=1):
+        for idx, row in enumerate(items, start=1):
             name = str(row.get("name") or "").strip()
             if not name:
                 errors.append(f"Row {idx}: Batch name is required.")
@@ -303,12 +307,68 @@ def bulk_import_resources(req: BulkImportRequest):
     if errors:
         raise HTTPException(status_code=422, detail={"reasons": errors})
 
-    db.bulk_upsert_kind(db_kind, validated, replace_existing=req.replace_existing)
+    db.bulk_upsert_kind(db_kind, validated, replace_existing=replace_existing)
     return BulkImportResponse(
-        resource_type=req.resource_type,
+        resource_type=resource_type,
         imported_count=len(validated),
         items=[item.model_dump() for item in validated],
     )
+
+
+@app.post("/api/resources/bulk-import", response_model=BulkImportResponse)
+def bulk_import_resources(req: BulkImportRequest):
+    """Validate and bulk-persist Faculty, Rooms, or Batches to PostgreSQL/SQLite."""
+    return _validate_and_persist_bulk_items(
+        resource_type=req.resource_type,
+        items=req.items,
+        replace_existing=req.replace_existing,
+    )
+
+
+@app.post("/api/resources/parse-pdf")
+async def parse_pdf_resources(
+    file: UploadFile = File(...),
+    resource_type: Literal["faculty", "rooms", "batches"] = Form(...),
+    auto_save: bool = Form(False),
+):
+    """Extract text from an uploaded PDF and parse rows into preview items (optionally saving directly)."""
+    filename = file.filename or "upload.pdf"
+    if not filename.lower().endswith(".pdf") and file.content_type not in (
+        "application/pdf",
+        "application/x-pdf",
+    ):
+        raise HTTPException(status_code=400, detail="Please upload a valid .pdf file.")
+
+    pdf_bytes = await file.read()
+    if not pdf_bytes or not pdf_bytes.lstrip().startswith(b"%PDF"):
+        raise HTTPException(status_code=400, detail="Uploaded file is not a valid PDF document.")
+
+    try:
+        extracted_text, page_count = extract_pdf_text(pdf_bytes)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Failed to read PDF: {exc}") from exc
+
+    rows = parse_pdf_resource_rows(extracted_text, resource_type)
+    valid_items = [r["record"] for r in rows if r["valid"]]
+
+    saved_count = 0
+    if auto_save and valid_items:
+        saved = _validate_and_persist_bulk_items(
+            resource_type=resource_type,
+            items=valid_items,
+            replace_existing=False,
+        )
+        saved_count = saved.imported_count
+
+    return {
+        "filename": filename,
+        "pages": page_count,
+        "resource_type": resource_type,
+        "extracted_text": extracted_text,
+        "rows": rows,
+        "valid_count": len(valid_items),
+        "saved_count": saved_count,
+    }
 
 
 # ---------------- Scheduling & DnD Validation ----------------

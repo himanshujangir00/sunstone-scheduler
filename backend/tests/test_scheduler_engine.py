@@ -296,3 +296,79 @@ def test_bulk_import_resources_endpoint():
 
     # Restore clean preset after test
     client.post("/api/preset/sunstone?auto_generate=true")
+
+
+def _build_minimal_pdf(lines: list[str]) -> bytes:
+    """Create a valid single-page PDF containing text lines for pypdf extraction tests."""
+    text_ops = ["BT", "/F1 10 Tf", "36 740 Td", "14 TL"]
+    for idx, line in enumerate(lines):
+        escaped = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        if idx == 0:
+            text_ops.append(f"({escaped}) Tj")
+        else:
+            text_ops.append(f"T* ({escaped}) Tj")
+    text_ops.append("ET")
+    stream_bytes = "\n".join(text_ops).encode("latin-1")
+
+    objs = [
+        b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+        b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
+        b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n",
+        f"4 0 obj << /Length {len(stream_bytes)} >> stream\n".encode("latin-1")
+        + stream_bytes
+        + b"\nendstream endobj\n",
+        b"5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n",
+    ]
+
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj in objs:
+        offsets.append(len(pdf))
+        pdf.extend(obj)
+    xref_pos = len(pdf)
+    pdf.extend(f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("latin-1"))
+    for off in offsets[1:]:
+        pdf.extend(f"{off:010d} 00000 n \n".encode("latin-1"))
+    pdf.extend(
+        f"trailer << /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("latin-1")
+    )
+    return bytes(pdf)
+
+
+def test_pdf_upload_parse_and_import():
+    client = TestClient(app)
+    client.post("/api/preset/sunstone?auto_generate=false")
+
+    pdf_bytes = _build_minimal_pdf(
+        [
+            "name  type  capacity  building  equipment",
+            "LH-401  Lecture Hall  75  Tech Tower  Smart Board",
+            "Robotics Lab  Lab  50  Innovation Wing  ROS Bots",
+        ]
+    )
+
+    res = client.post(
+        "/api/resources/parse-pdf",
+        data={"resource_type": "rooms", "auto_save": "false"},
+        files={"file": ("rooms.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert res.status_code == 200
+    payload = res.json()
+    assert payload["pages"] == 1
+    assert payload["valid_count"] == 2
+    assert payload["rows"][0]["record"]["name"] == "LH-401"
+    assert payload["rows"][1]["record"]["type"] == "Lab"
+
+    # Save parsed preview rows via bulk-import
+    save_res = client.post(
+        "/api/resources/bulk-import",
+        json={
+            "resource_type": "rooms",
+            "items": [r["record"] for r in payload["rows"] if r["valid"]],
+        },
+    )
+    assert save_res.status_code == 200
+    assert save_res.json()["imported_count"] == 2
+
+    # Restore clean preset after test
+    client.post("/api/preset/sunstone?auto_generate=true")
