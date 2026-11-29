@@ -20,7 +20,12 @@ def _get_ocr_engine():
     if _ocr_engine is None:
         with _ocr_lock:
             if _ocr_engine is None:
-                from rapidocr_onnxruntime import RapidOCR
+                try:
+                    from rapidocr_onnxruntime import RapidOCR
+                except ImportError as exc:
+                    raise RuntimeError(
+                        "Optional OCR engine (rapidocr-onnxruntime) is unavailable on this Python runtime."
+                    ) from exc
 
                 _ocr_engine = RapidOCR()
     return _ocr_engine
@@ -236,8 +241,13 @@ def _reconstruct_ocr_lines(ocr_result: list) -> list[str]:
 
 def ocr_pdf_bytes(pdf_bytes: bytes) -> tuple[str, int]:
     """Render PDF pages with pypdfium2 and extract text via rapidocr-onnxruntime."""
-    import numpy as np
-    import pypdfium2 as pdfium
+    try:
+        import numpy as np
+        import pypdfium2 as pdfium
+    except ImportError as exc:
+        raise RuntimeError(
+            "PDF OCR dependencies (pypdfium2 / numpy) are not installed."
+        ) from exc
 
     engine = _get_ocr_engine()
     doc = pdfium.PdfDocument(pdf_bytes)
@@ -251,7 +261,8 @@ def ocr_pdf_bytes(pdf_bytes: bytes) -> tuple[str, int]:
                 bitmap = page.render(scale=2.2)
                 pil_img = bitmap.to_pil().convert("RGB")
                 img_np = np.asarray(pil_img)
-                result, _ = engine(img_np)
+                raw_out = engine(img_np)
+                result = raw_out[0] if isinstance(raw_out, tuple) else raw_out
                 if result:
                     all_lines.extend(_reconstruct_ocr_lines(result))
             finally:

@@ -440,3 +440,28 @@ def test_scanned_image_pdf_ocr_fallback():
     assert ocr_data["max_columns"] >= 1
     assert len(ocr_data["detected_mapping"]) == ocr_data["max_columns"]
     assert "LH-501" in ocr_data["raw_text"] or "Robotics" in ocr_data["raw_text"]
+
+
+def test_scanned_pdf_when_optional_ocr_missing(monkeypatch):
+    import io
+    from PIL import Image
+    import app.pdf_parser as pdf_parser
+
+    def _missing_ocr(_pdf_bytes):
+        raise RuntimeError("Optional OCR engine (rapidocr-onnxruntime) is unavailable on this Python runtime.")
+
+    monkeypatch.setattr(pdf_parser, "ocr_pdf_bytes", _missing_ocr)
+
+    buf = io.BytesIO()
+    Image.new("RGB", (400, 120), color="white").save(buf, format="PDF")
+    client = TestClient(app)
+    res = client.post(
+        "/api/resources/parse-pdf",
+        data={"resource_type": "faculty", "auto_save": "false"},
+        files={"file": ("scan.pdf", buf.getvalue(), "application/pdf")},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["ocr_used"] is True
+    assert data["rows"] == []
+    assert "unavailable" in data["message"].lower()
