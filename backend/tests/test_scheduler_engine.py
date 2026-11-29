@@ -434,7 +434,9 @@ def test_scanned_image_pdf_ocr_fallback():
     )
     assert res_ocr.status_code == 200
     ocr_data = res_ocr.json()
+    assert ocr_data["ocr_available"] is True
     assert ocr_data["ocr_used"] is True
+    assert ocr_data["ocr_error"] is None
     assert len(ocr_data["rows"]) >= 1
     assert ocr_data["valid_count"] >= 1
     assert ocr_data["max_columns"] >= 1
@@ -447,8 +449,10 @@ def test_scanned_pdf_when_optional_ocr_missing(monkeypatch):
     from PIL import Image
     import app.pdf_parser as pdf_parser
 
-    def _missing_ocr(_pdf_bytes):
-        raise RuntimeError("Optional OCR engine (rapidocr-onnxruntime) is unavailable on this Python runtime.")
+    def _missing_ocr(_pdf_bytes, scale=3.0):
+        raise pdf_parser.OcrUnavailableError(
+            "Optional OCR engine (rapidocr-onnxruntime) is unavailable on this Python runtime."
+        )
 
     monkeypatch.setattr(pdf_parser, "ocr_pdf_bytes", _missing_ocr)
 
@@ -462,6 +466,9 @@ def test_scanned_pdf_when_optional_ocr_missing(monkeypatch):
     )
     assert res.status_code == 200
     data = res.json()
+    assert data["ocr_available"] is False
     assert data["ocr_used"] is True
+    assert data["ocr_error"] and "unavailable" in data["ocr_error"].lower()
     assert data["rows"] == []
+    assert "raw_text" in data
     assert "unavailable" in data["message"].lower()

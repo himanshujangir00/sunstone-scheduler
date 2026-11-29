@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import importlib.util
 import io
 import re
 import threading
@@ -14,20 +15,60 @@ _ocr_lock = threading.Lock()
 _ocr_engine = None
 
 
+class OcrUnavailableError(RuntimeError):
+    """Raised when OCR dependencies are missing on the current Python runtime."""
+
+
+def is_ocr_available() -> tuple[bool, Optional[str]]:
+    """Check whether PDF rendering and at least one OCR backend are importable."""
+    if importlib.util.find_spec("pypdfium2") is None:
+        return False, "pypdfium2 is not installed."
+    if importlib.util.find_spec("numpy") is None:
+        return False, "numpy is not installed."
+    if (
+        importlib.util.find_spec("rapidocr_onnxruntime") is not None
+        or importlib.util.find_spec("rapidocr") is not None
+    ):
+        return True, None
+    if importlib.util.find_spec("pytesseract") is not None:
+        return True, None
+    return (
+        False,
+        "OCR engine (rapidocr-onnxruntime) is not installed on this Python runtime (requires Python <3.12).",
+    )
+
+
 def _get_ocr_engine():
-    """Lazy-load a singleton RapidOCR instance on first scanned-PDF fallback."""
+    """Lazy-load a singleton OCR engine (rapidocr_onnxruntime, rapidocr, or pytesseract)."""
     global _ocr_engine
     if _ocr_engine is None:
         with _ocr_lock:
             if _ocr_engine is None:
                 try:
                     from rapidocr_onnxruntime import RapidOCR
-                except ImportError as exc:
-                    raise RuntimeError(
-                        "Optional OCR engine (rapidocr-onnxruntime) is unavailable on this Python runtime."
-                    ) from exc
 
-                _ocr_engine = RapidOCR()
+                    _ocr_engine = ("rapidocr", RapidOCR())
+                    return _ocr_engine
+                except ImportError:
+                    pass
+
+                try:
+                    from rapidocr import RapidOCR
+
+                    _ocr_engine = ("rapidocr", RapidOCR())
+                    return _ocr_engine
+                except ImportError:
+                    pass
+
+                try:
+                    import pytesseract
+
+                    _ocr_engine = ("pytesseract", pytesseract)
+                    return _ocr_engine
+                except ImportError as exc:
+                    raise OcrUnavailableError(
+                        "Optional OCR engine (rapidocr-onnxruntime / rapidocr / pytesseract) is unavailable on this Python runtime."
+                    ) from exc
     return _ocr_engine
 
 RESOURCE_HEADERS: dict[str, list[str]] = {
@@ -239,17 +280,36 @@ def _reconstruct_ocr_lines(ocr_result: list) -> list[str]:
     return lines
 
 
-def ocr_pdf_bytes(pdf_bytes: bytes) -> tuple[str, int]:
-    """Render PDF pages with pypdfium2 and extract text via rapidocr-onnxruntime."""
+def _normalize_ocr_output(raw_out) -> list:
+    """Normalize outputs from rapidocr_onnxruntime (tuple/list) or rapidocr v2+ objects."""
+    if raw_out is None:
+        return []
+    if isinstance(raw_out, tuple):
+        raw_out = raw_out[0]
+    if raw_out is None:
+        return []
+    if hasattr(raw_out, "boxes") and hasattr(raw_out, "txts"):
+        boxes = getattr(raw_out, "boxes") or []
+        txts = getattr(raw_out, "txts") or []
+        scores = getattr(raw_out, "scores") or [1.0] * len(txts)
+        return [[b, t, s] for b, t, s in zip(boxes, txts, scores)]
+    if isinstance(raw_out, list):
+        return raw_out
+    return []
+
+
+def ocr_pdf_bytes(pdf_bytes: bytes, scale: float = 3.0) -> tuple[str, int]:
+    """Render PDF pages at high resolution via pypdfium2 and run OCR."""
     try:
         import numpy as np
         import pypdfium2 as pdfium
+        from PIL import ImageOps
     except ImportError as exc:
-        raise RuntimeError(
-            "PDF OCR dependencies (pypdfium2 / numpy) are not installed."
+        raise OcrUnavailableError(
+            "PDF OCR dependencies (pypdfium2 / numpy / pillow) are not installed."
         ) from exc
 
-    engine = _get_ocr_engine()
+    kind, engine = _get_ocr_engine()
     doc = pdfium.PdfDocument(pdf_bytes)
     all_lines: list[str] = []
     page_count = len(doc)
@@ -258,13 +318,20 @@ def ocr_pdf_bytes(pdf_bytes: bytes) -> tuple[str, int]:
         for idx in range(page_count):
             page = doc[idx]
             try:
-                bitmap = page.render(scale=2.2)
+                bitmap = page.render(scale=scale)
                 pil_img = bitmap.to_pil().convert("RGB")
-                img_np = np.asarray(pil_img)
-                raw_out = engine(img_np)
-                result = raw_out[0] if isinstance(raw_out, tuple) else raw_out
-                if result:
-                    all_lines.extend(_reconstruct_ocr_lines(result))
+                if kind == "pytesseract":
+                    txt = engine.image_to_string(pil_img) or ""
+                    all_lines.extend([ln.strip() for ln in txt.splitlines() if ln.strip()])
+                else:
+                    img_np = np.asarray(pil_img)
+                    result = _normalize_ocr_output(engine(img_np))
+                    if not result:
+                        # Retry with autocontrast for faint spreadsheet scans
+                        enhanced = ImageOps.autocontrast(pil_img.convert("L")).convert("RGB")
+                        result = _normalize_ocr_output(engine(np.asarray(enhanced)))
+                    if result:
+                        all_lines.extend(_reconstruct_ocr_lines(result))
             finally:
                 page.close()
     finally:
@@ -275,22 +342,25 @@ def ocr_pdf_bytes(pdf_bytes: bytes) -> tuple[str, int]:
 
 def extract_pdf_text_with_fallback(
     pdf_bytes: bytes,
-) -> tuple[str, int, bool, Optional[str]]:
+) -> tuple[str, int, bool, bool, Optional[str]]:
     """
     Extract text from PDF via pypdf first; if no selectable text layer exists,
-    automatically fall back to pypdfium2 + rapidocr-onnxruntime OCR.
+    automatically fall back to high-res pypdfium2 + OCR.
 
-    Returns `(extracted_text, page_count, ocr_used, ocr_error)`.
+    Returns `(extracted_text, page_count, ocr_available, ocr_used, ocr_error)`.
     """
     extracted_text, page_count = extract_pdf_text(pdf_bytes)
+    ocr_available, avail_reason = is_ocr_available()
     if extracted_text.strip():
-        return extracted_text, page_count, False, None
+        return extracted_text, page_count, ocr_available, False, None
 
     try:
-        ocr_text, ocr_pages = ocr_pdf_bytes(pdf_bytes)
-        return ocr_text, ocr_pages or page_count, True, None
+        ocr_text, ocr_pages = ocr_pdf_bytes(pdf_bytes, scale=3.0)
+        return ocr_text, ocr_pages or page_count, True, True, None
+    except OcrUnavailableError as exc:
+        return "", page_count, False, True, str(exc) or avail_reason
     except Exception as exc:
-        return "", page_count, True, str(exc)
+        return "", page_count, ocr_available, True, f"{type(exc).__name__}: {exc}"
 
 
 def _apply_unstructured_heuristics(

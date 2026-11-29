@@ -268,7 +268,9 @@ export default function BulkImportModal({
   const [pdfFile, setPdfFile] = useState(null);
   const [pdfExtractedText, setPdfExtractedText] = useState("");
   const [pdfPages, setPdfPages] = useState(0);
+  const [ocrAvailable, setOcrAvailable] = useState(true);
   const [ocrUsed, setOcrUsed] = useState(false);
+  const [ocrError, setOcrError] = useState("");
   const [pdfMessage, setPdfMessage] = useState("");
   const [columnMapping, setColumnMapping] = useState([]);
   const [maxPdfColumns, setMaxPdfColumns] = useState(0);
@@ -326,7 +328,9 @@ export default function BulkImportModal({
   async function extractPdfForType(file, targetType) {
     setExtractingPdf(true);
     setPdfMessage("");
+    setOcrError("");
     setOcrUsed(false);
+    setOcrAvailable(true);
     try {
       const res = await api.parsePdfResources(file, targetType);
       const rows = (res.rows || []).map((r, idx) => ({
@@ -337,16 +341,21 @@ export default function BulkImportModal({
       setEditableRows(rows);
       setPdfExtractedText(rawText);
       setPdfPages(res.pages || 1);
+      setOcrAvailable(res.ocr_available !== false);
       setOcrUsed(Boolean(res.ocr_used));
+      setOcrError(res.ocr_error || "");
       setPdfMessage(res.message || "");
       setColumnMapping(res.detected_mapping || []);
       setMaxPdfColumns(res.max_columns || 0);
 
-      if (rows.length === 0) {
+      if (res.ocr_error) {
+        setShowRawPdfText(Boolean(rawText));
+        notify?.(res.ocr_error, "error");
+      } else if (rows.length === 0) {
         setShowRawPdfText(true);
         notify?.(
           res.message ||
-            "No readable text was found in this PDF. Try Quick Paste or add rows manually.",
+            "No readable rows parsed from this PDF. Inspect Raw Extracted Text or add rows manually.",
           "error"
         );
       } else {
@@ -363,6 +372,7 @@ export default function BulkImportModal({
       setEditableRows([]);
       setPdfExtractedText("");
       setOcrUsed(false);
+      setOcrError(err.message || "Failed to parse PDF.");
       setPdfMessage(err.message || "Failed to parse PDF.");
       setColumnMapping([]);
       setMaxPdfColumns(0);
@@ -391,7 +401,9 @@ export default function BulkImportModal({
       setUploadedKind("csv");
       setPdfFile(null);
       setPdfExtractedText("");
+      setOcrAvailable(true);
       setOcrUsed(false);
+      setOcrError("");
       setPdfMessage("");
       setColumnMapping([]);
       setMaxPdfColumns(0);
@@ -515,7 +527,9 @@ export default function BulkImportModal({
       setPdfFile(null);
       setEditableRows([]);
       setPdfExtractedText("");
+      setOcrAvailable(true);
       setOcrUsed(false);
+      setOcrError("");
       setPdfMessage("");
       setColumnMapping([]);
       setMaxPdfColumns(0);
@@ -682,69 +696,104 @@ export default function BulkImportModal({
                 </p>
               </button>
 
-              {uploadedKind === "pdf" && (pdfMessage || pdfExtractedText || ocrUsed) && (
-                <div
-                  className={`rounded-xl border p-3 space-y-2 ${
-                    editableRows.length === 0 && pdfMessage
-                      ? "border-amber-300 bg-amber-50"
-                      : "border-slate-200 bg-slate-50"
-                  }`}
-                >
-                  {pdfMessage && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <span
-                        className={`font-semibold ${
-                          editableRows.length === 0 ? "text-amber-900" : "text-sunstone-navy"
-                        }`}
-                      >
-                        {pdfMessage}
-                      </span>
-                      {ocrUsed && (
-                        <span className="px-2 py-0.5 rounded-full bg-sunstone-navy text-sunstone-gold text-[10px] font-bold">
-                          OCR Applied
-                        </span>
-                      )}
-                    </div>
-                  )}
+              {uploadedKind === "pdf" &&
+                (ocrError || pdfMessage || pdfExtractedText || ocrUsed) && (
+                  <div
+                    className={`rounded-xl border p-3.5 space-y-2.5 ${
+                      ocrError
+                        ? "border-rose-300 bg-rose-50"
+                        : editableRows.length === 0 && pdfMessage
+                        ? "border-amber-300 bg-amber-50"
+                        : "border-slate-200 bg-slate-50"
+                    }`}
+                  >
+                    {(ocrError || pdfMessage) && (
+                      <div className="flex flex-wrap items-start justify-between gap-2 text-xs">
+                        <div className="space-y-1">
+                          {pdfMessage && (
+                            <div
+                              className={`font-semibold ${
+                                ocrError
+                                  ? "text-rose-900"
+                                  : editableRows.length === 0
+                                  ? "text-amber-900"
+                                  : "text-sunstone-navy"
+                              }`}
+                            >
+                              {pdfMessage}
+                            </div>
+                          )}
+                          {ocrError && (
+                            <div className="text-[11px] font-mono text-rose-800 bg-white/80 border border-rose-200 rounded px-2 py-1">
+                              OCR Detail: {ocrError}
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {ocrUsed && !ocrError && (
+                            <span className="px-2 py-0.5 rounded-full bg-sunstone-navy text-sunstone-gold text-[10px] font-bold">
+                              OCR Applied
+                            </span>
+                          )}
+                          {!ocrAvailable && (
+                            <span className="px-2 py-0.5 rounded-full bg-rose-700 text-white text-[10px] font-bold">
+                              OCR Unavailable
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => setShowRawPdfText((v) => !v)}
-                      className="font-semibold text-sunstone-navy hover:text-sunstone-gold-hover underline underline-offset-2"
-                    >
-                      {showRawPdfText
-                        ? "Hide Raw Extracted Text"
-                        : "Inspect Raw Extracted Text"}
-                    </button>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {editableRows.length === 0 && (
-                        <button
-                          type="button"
-                          onClick={handleAddEmptyRow}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sunstone-gold hover:bg-sunstone-gold-hover text-sunstone-navy font-bold"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          Add Row Manually
-                        </button>
-                      )}
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                       <button
                         type="button"
-                        onClick={handleMovePdfTextToPaste}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:border-sunstone-gold text-sunstone-navy font-semibold"
+                        onClick={() => setShowRawPdfText((v) => !v)}
+                        className="font-semibold text-sunstone-navy hover:text-sunstone-gold-hover underline underline-offset-2"
                       >
-                        <ClipboardPaste className="w-3.5 h-3.5 text-sunstone-gold-hover" />
-                        {pdfExtractedText ? "Edit Extracted Text in Quick Paste" : "Switch to Quick Paste"}
+                        {showRawPdfText
+                          ? "Hide Raw Extracted Text"
+                          : `Show Raw Extracted Text${
+                              pdfExtractedText
+                                ? ` (${pdfExtractedText.split(/\r?\n/).length} lines)`
+                                : ""
+                            }`}
                       </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {editableRows.length === 0 && (
+                          <button
+                            type="button"
+                            onClick={handleAddEmptyRow}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sunstone-gold hover:bg-sunstone-gold-hover text-sunstone-navy font-bold"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            Add Row Manually
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={handleMovePdfTextToPaste}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:border-sunstone-gold text-sunstone-navy font-semibold"
+                        >
+                          <ClipboardPaste className="w-3.5 h-3.5 text-sunstone-gold-hover" />
+                          {pdfExtractedText
+                            ? "Edit Raw Text in Quick Paste"
+                            : "Switch to Quick Paste"}
+                        </button>
+                      </div>
                     </div>
+
+                    {(showRawPdfText || (pdfExtractedText && editableRows.length === 0)) && (
+                      <div className="space-y-1">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                          Raw Extracted Text
+                        </div>
+                        <pre className="max-h-44 overflow-auto rounded-lg bg-white border border-slate-200 p-2.5 text-[11px] font-mono text-slate-800 whitespace-pre-wrap">
+                          {pdfExtractedText || "(No raw text was extracted from this PDF.)"}
+                        </pre>
+                      </div>
+                    )}
                   </div>
-                  {showRawPdfText && (
-                    <pre className="max-h-36 overflow-auto rounded-lg bg-white border border-slate-200 p-2.5 text-[11px] font-mono text-slate-700 whitespace-pre-wrap">
-                      {pdfExtractedText || "(No raw text was extracted from this PDF.)"}
-                    </pre>
-                  )}
-                </div>
-              )}
+                )}
 
               {/* Interactive Column Mapper for PDF uploads */}
               {uploadedKind === "pdf" && maxPdfColumns > 0 && (
