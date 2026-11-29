@@ -26,7 +26,7 @@ function getEntriesForCell(entries, day, slotId) {
 export function exportTimetablePDF({ entries, days, slots, maps, filterLabel }) {
   const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
 
-  doc.setFillColor(11, 25, 44);
+  doc.setFillColor(11, 31, 58);
   doc.rect(0, 0, doc.internal.pageSize.getWidth(), 56, "F");
 
   doc.setTextColor(255, 255, 255);

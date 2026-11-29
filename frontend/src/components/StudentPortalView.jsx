@@ -17,6 +17,15 @@ import {
 } from "lucide-react";
 import { exportTimetableICS, exportTimetablePDF } from "../utils/exporters";
 
+const FULL_DAY_NAMES = {
+  Mon: "Monday",
+  Tue: "Tuesday",
+  Wed: "Wednesday",
+  Thu: "Thursday",
+  Fri: "Friday",
+  Sat: "Saturday",
+};
+
 function toMinutes(hhmm) {
   if (!hhmm || !hhmm.includes(":")) return null;
   const [h, m] = hhmm.split(":").map(Number);
@@ -486,8 +495,8 @@ export default function StudentPortalView({
         <table className="w-full border-collapse">
           <thead>
             <tr className="bg-sunstone-navy text-white text-xs">
-              <th className="p-3 text-left font-semibold w-28 sticky left-0 z-20 bg-sunstone-navy border-r border-sunstone-navy-light text-sunstone-gold">
-                Day
+              <th className="p-3 text-left font-semibold w-32 sticky left-0 z-20 bg-sunstone-navy border-r border-sunstone-navy-light text-sunstone-gold">
+                Weekday
               </th>
               {slots.map((slot) => (
                 <th
@@ -495,14 +504,18 @@ export default function StudentPortalView({
                   className={`p-2.5 text-center font-semibold border-r border-sunstone-navy-light last:border-r-0 ${
                     slot.is_break
                       ? "bg-amber-900/80 text-amber-200 min-w-[78px]"
-                      : "min-w-[165px]"
+                      : "min-w-[168px]"
                   }`}
                 >
-                  <div className={slot.is_break ? "text-amber-200" : "text-sunstone-gold"}>
-                    {slot.id}
+                  <div
+                    className={`text-xs font-bold whitespace-nowrap ${
+                      slot.is_break ? "text-amber-200" : "text-sunstone-gold"
+                    }`}
+                  >
+                    {slot.label || `${slot.start_time} - ${slot.end_time}`}
                   </div>
-                  <div className="text-[11px] font-normal text-slate-200 mt-0.5 whitespace-nowrap">
-                    {slot.is_break ? `${slot.start_time} - ${slot.end_time}` : slot.label}
+                  <div className="text-[10px] font-medium text-slate-300 mt-0.5 uppercase tracking-wider">
+                    {slot.is_break ? "Break" : slot.id}
                   </div>
                 </th>
               ))}
@@ -526,10 +539,13 @@ export default function StudentPortalView({
                         : "bg-slate-50 text-sunstone-navy"
                     }`}
                   >
-                    <div className="flex flex-col gap-1">
-                      <span>{day}</span>
+                    <div className="flex flex-col gap-0.5">
+                      <span>{FULL_DAY_NAMES[day] || day}</span>
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                        {day}
+                      </span>
                       {isTodayRow && (
-                        <span className="inline-block w-fit px-1.5 py-0.5 rounded bg-sunstone-navy text-sunstone-gold text-[9px] font-extrabold">
+                        <span className="inline-block w-fit mt-0.5 px-1.5 py-0.5 rounded bg-sunstone-navy text-sunstone-gold text-[9px] font-extrabold">
                           TODAY
                         </span>
                       )}

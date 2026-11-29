@@ -617,3 +617,32 @@ def test_independent_quick_paste_bulk_import_all_tabs():
 
     # Restore clean preset
     client.post("/api/preset/sunstone?auto_generate=true")
+
+
+def test_sunstone_kl_section_preset_and_schedule():
+    client = TestClient(app)
+    res_kl = client.post("/api/preset/sunstone-kl?auto_generate=true")
+    assert res_kl.status_code == 200
+    payload = res_kl.json()
+    assert payload["seeded"] is True
+    assert payload["preset"] == "sunstone-kl"
+    assert payload["stats"]["conflict_score"] == 0
+    assert payload["stats"]["scheduled_count"] == payload["stats"]["total_sessions"]
+    assert len(payload["unscheduled"]) == 0
+
+    res_state = client.get("/api/state")
+    assert res_state.status_code == 200
+    state = res_state.json()
+    room_names = {r["name"] for r in state["rooms"]}
+    assert {"105", "106", "505", "506", "509", "511", "512"}.issubset(room_names)
+
+    slot_labels = [s["label"] for s in sorted(state["slots"], key=lambda x: x["order"])]
+    assert slot_labels[0] == "08:00 - 08:50"
+    assert slot_labels[-1] == "02:40 - 03:30"
+
+    batch_names = {b["name"] for b in state["batches"]}
+    assert "B.Tech III Sem - Section K" in batch_names
+    assert "B.Tech III Sem - Section L" in batch_names
+
+    # Restore default preset afterward so local DB stays clean
+    client.post("/api/preset/sunstone?auto_generate=true")

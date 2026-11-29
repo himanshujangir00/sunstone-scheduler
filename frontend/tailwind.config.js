@@ -4,8 +4,8 @@ export default {
   theme: {
     extend: {
       colors: {
-        "sunstone-navy": "#0B192C",
-        "sunstone-navy-light": "#162942",
+        "sunstone-navy": "#0B1F3A",
+        "sunstone-navy-light": "#142D4C",
         "sunstone-gold": "#F59E0B",
         "sunstone-gold-hover": "#D97706",
         "sunstone-cream": "#F8FAFC",

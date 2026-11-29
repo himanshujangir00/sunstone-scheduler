@@ -152,7 +152,7 @@ export default function Sidebar({
           className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-sunstone-navy-light hover:bg-slate-800 disabled:opacity-60 text-amber-200 text-xs font-semibold transition border border-sunstone-gold/30"
         >
           <Sparkles className="w-3.5 h-3.5 text-sunstone-gold" />
-          Load Sunstone Preset
+          Load Sunstone K &amp; L Demo
         </button>
 
         <button

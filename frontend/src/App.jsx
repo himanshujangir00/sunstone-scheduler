@@ -6,7 +6,6 @@ import {
   Shield,
   GraduationCap,
   QrCode,
-  Loader2,
 } from "lucide-react";
 import { api } from "./api/client";
 import Sidebar from "./components/Sidebar";
@@ -250,6 +249,23 @@ export default function App() {
     setQrModalOpen(true);
   }
 
+  async function handleLoadKLPreset() {
+    setIsBusy(true);
+    try {
+      const res = await api.loadSunstoneKLPreset(true);
+      setUnscheduled(res.unscheduled || []);
+      await refreshAll();
+      notify(
+        `Sunstone B.Tech III Sem K & L Preset loaded & ${res.entries?.length || 0} classes scheduled (${res.stats?.conflict_score ?? 0} conflicts).`,
+        "success"
+      );
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
   async function handleLoadPreset() {
     setIsBusy(true);
     try {
@@ -302,7 +318,7 @@ export default function App() {
           conflictScore={state.conflict_score ?? 0}
           onOpenAlgoDrawer={() => setAlgoDrawerOpen(true)}
           onGenerate={() => handleGenerate()}
-          onLoadPreset={handleLoadPreset}
+          onLoadPreset={handleLoadKLPreset}
           isBusy={isBusy}
         />
       )}
@@ -330,15 +346,13 @@ export default function App() {
                   <span
                     title={
                       isWakingUp
-                        ? "First load on free-tier hosting can take ~30–50s"
+                        ? "Waking backend server in background (cached view remains active)"
                         : "Syncing live timetable in background"
                     }
-                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-700 text-[10px] font-semibold"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-100/90 border border-slate-200 text-slate-600 text-[10px] font-medium"
                   >
-                    <Loader2 className="w-3 h-3 animate-spin text-sunstone-gold-hover" />
-                    {isWakingUp
-                      ? "Connecting to server (waking free tier)..."
-                      : "Connecting to server..."}
+                    <span className="w-1.5 h-1.5 rounded-full bg-sunstone-gold animate-pulse" />
+                    {isWakingUp ? "Syncing (waking server)..." : "Syncing..."}
                   </span>
                 )}
                 {!isSyncing && backendError && (
@@ -349,7 +363,7 @@ export default function App() {
                     className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-900 hover:bg-amber-100 text-[10px] font-semibold transition"
                   >
                     <RefreshCw className="w-3 h-3 text-sunstone-gold-hover" />
-                    {hasCachedData ? "Cached view • Retry sync" : "Server offline • Retry"}
+                    {hasCachedData ? "Cached view • Retry sync" : "Offline • Retry"}
                   </button>
                 )}
               </div>
@@ -417,6 +431,7 @@ export default function App() {
                   analytics={analytics}
                   days={state.days}
                   lastStats={state.last_stats}
+                  onLoadKLPreset={handleLoadKLPreset}
                   onLoadPreset={handleLoadPreset}
                   onGenerate={() => handleGenerate()}
                   onOpenAlgoDrawer={() => setAlgoDrawerOpen(true)}

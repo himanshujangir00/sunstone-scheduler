@@ -24,6 +24,7 @@ export default function DashboardView({
   analytics,
   days,
   lastStats,
+  onLoadKLPreset,
   onLoadPreset,
   onGenerate,
   onOpenAlgoDrawer,
@@ -45,124 +46,167 @@ export default function DashboardView({
 
   return (
     <div className="space-y-6">
-      {/* Sunstone Campus Hero Banner */}
-      <div className="rounded-2xl bg-gradient-to-r from-sunstone-navy via-sunstone-navy-light to-sunstone-navy p-6 text-white shadow-lg border border-sunstone-gold/25 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
-        <div className="space-y-1.5">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-sunstone-gold/15 border border-sunstone-gold/40 text-amber-200 text-xs font-semibold">
-            <Cpu className="w-3.5 h-3.5 text-sunstone-gold" />
-            DSatur Graph Coloring + Max-Heap Priority Queue + Backtracking CSP
-          </div>
-          <h1 className="text-2xl font-bold tracking-tight text-white">
-            Sunstone Campus Timetable &amp; Resource Command Center
-          </h1>
-          <p className="text-sm text-slate-300 max-w-2xl">
-            Zero-conflict automated scheduling across B.Tech CSE, BCA, BBA &amp; MBA cohorts,
-            2-hour continuous Labs, and visiting industry faculty availability windows.
-          </p>
-        </div>
+      {/* Sleek SaaS Hero Header */}
+      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#0B1F3A] via-[#122B4E] to-[#0B1F3A] p-6 lg:p-8 text-white shadow-xl border border-sunstone-gold/25">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-20 -right-16 h-64 w-64 rounded-full bg-sunstone-gold/15 blur-3xl"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-24 left-1/3 h-56 w-56 rounded-full bg-amber-400/10 blur-3xl"
+        />
 
-        <div className="flex flex-wrap items-center gap-3 shrink-0">
-          <button
-            onClick={onLoadPreset}
-            disabled={isBusy}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-sunstone-gold hover:bg-sunstone-gold-hover disabled:opacity-60 text-sunstone-navy font-bold text-sm shadow-md transition"
-          >
-            <Sparkles className="w-4 h-4" />
-            Load Sunstone Campus Preset
-          </button>
-          <button
-            onClick={onGenerate}
-            disabled={isBusy}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-60 text-white border border-sunstone-gold/40 font-semibold text-sm shadow-md transition"
-          >
-            <Play className="w-4 h-4 text-sunstone-gold fill-current" />
-            Generate Timetable
-          </button>
+        <div className="relative flex flex-col xl:flex-row xl:items-center xl:justify-between gap-6">
+          <div className="space-y-3 max-w-2xl">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-sunstone-gold/15 border border-sunstone-gold/40 text-amber-200 text-xs font-semibold">
+                <Cpu className="w-3.5 h-3.5 text-sunstone-gold" />
+                DSatur Graph Coloring + Max-Heap PQ + Backtracking CSP
+              </span>
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-200 text-[11px] font-semibold">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                Zero-Conflict Ready
+              </span>
+            </div>
+
+            <h1 className="text-2xl lg:text-3xl font-extrabold tracking-tight text-white">
+              Sunstone Campus Timetable &amp; Resource Command Center
+            </h1>
+            <p className="text-sm text-slate-300 leading-relaxed">
+              Instant conflict-free scheduling for{" "}
+              <span className="text-amber-200 font-semibold">B.Tech III Sem Sections K &amp; L</span>,
+              multi-room labs (<span className="text-white font-medium">105, 106, 505–512</span>),
+              and 50-minute daily slots (<span className="text-white font-medium">08:00 – 03:30</span>).
+            </p>
+
+            <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-slate-200">
+              <span className="px-2.5 py-1 rounded-lg bg-white/10 border border-white/10">
+                Faculty: Mr. Rajat • Ms. Juhi • Mr. Kratagya
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-white/10 border border-white/10">
+                Subjects: DSA • DMS • LLM • CSA • GFCA • Labs
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row xl:flex-col items-stretch sm:items-center xl:items-end gap-2.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={onLoadKLPreset || onLoadPreset}
+                disabled={isBusy}
+                className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-sunstone-gold hover:bg-sunstone-gold-hover disabled:opacity-60 text-[#0B1F3A] font-extrabold text-sm shadow-lg shadow-amber-500/20 transition"
+              >
+                <Sparkles className="w-4 h-4" />
+                Load Sunstone K &amp; L Section Preset
+              </button>
+              <button
+                type="button"
+                onClick={onGenerate}
+                disabled={isBusy}
+                className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-60 text-white border border-sunstone-gold/40 font-semibold text-sm backdrop-blur-xs transition"
+              >
+                <Play className="w-4 h-4 text-sunstone-gold fill-current" />
+                Generate Timetable
+              </button>
+            </div>
+            {onLoadPreset && onLoadKLPreset && (
+              <button
+                type="button"
+                onClick={onLoadPreset}
+                disabled={isBusy}
+                className="text-[11px] text-slate-300 hover:text-amber-200 underline underline-offset-4 transition self-start sm:self-center xl:self-end"
+              >
+                Or load All-Campus 4-Program Demo (CSE / BCA / BBA / MBA)
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* 4 KPI Cards */}
+      {/* 4 Crisp SaaS Stat Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-white rounded-xl border border-slate-200 border-t-4 border-t-sunstone-navy p-5 shadow-sm">
+        <div className="bg-white rounded-2xl border border-slate-200/90 border-t-4 border-t-sunstone-navy p-5 shadow-xs hover:shadow-md transition-shadow">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Total Batches
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Active Batches
             </span>
-            <div className="p-2 rounded-lg bg-sunstone-navy text-sunstone-gold">
-              <GraduationCap className="w-5 h-5" />
+            <div className="p-2.5 rounded-xl bg-sunstone-navy text-sunstone-gold shadow-xs">
+              <GraduationCap className="w-4 h-4" />
             </div>
           </div>
-          <div className="mt-3 text-3xl font-bold text-sunstone-navy">
+          <div className="mt-3 text-3xl font-extrabold tracking-tight tabular-nums text-sunstone-navy">
             {kpis.total_batches}
           </div>
           <p className="mt-1 text-xs text-slate-500">
-            {kpis.total_scheduled_hours} total lecture/lab hrs scheduled
+            {kpis.total_scheduled_hours} weekly lecture &amp; lab hours
           </p>
         </div>
 
-        <div className="bg-white rounded-xl border border-slate-200 border-t-4 border-t-sunstone-gold p-5 shadow-sm">
+        <div className="bg-white rounded-2xl border border-slate-200/90 border-t-4 border-t-sunstone-gold p-5 shadow-xs hover:shadow-md transition-shadow">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
               Active Faculty
             </span>
-            <div className="p-2 rounded-lg bg-amber-50 text-sunstone-gold-hover border border-amber-200">
-              <Users className="w-5 h-5" />
+            <div className="p-2.5 rounded-xl bg-amber-50 text-sunstone-gold-hover border border-amber-200">
+              <Users className="w-4 h-4" />
             </div>
           </div>
-          <div className="mt-3 text-3xl font-bold text-sunstone-navy">
+          <div className="mt-3 text-3xl font-extrabold tracking-tight tabular-nums text-sunstone-navy">
             {kpis.active_faculty}
           </div>
           <p className="mt-1 text-xs text-slate-500">
-            Includes full-time &amp; visiting industry mentors
+            Core professors &amp; visiting industry mentors
           </p>
         </div>
 
-        <div className="bg-white rounded-xl border border-slate-200 border-t-4 border-t-sunstone-navy p-5 shadow-sm">
+        <div className="bg-white rounded-2xl border border-slate-200/90 border-t-4 border-t-sunstone-navy p-5 shadow-xs hover:shadow-md transition-shadow">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
               Room Utilization
             </span>
-            <div className="p-2 rounded-lg bg-sunstone-navy-light text-amber-300">
-              <Building2 className="w-5 h-5" />
+            <div className="p-2.5 rounded-xl bg-sunstone-navy-light text-amber-300 shadow-xs">
+              <Building2 className="w-4 h-4" />
             </div>
           </div>
-          <div className="mt-3 text-3xl font-bold text-sunstone-navy">
+          <div className="mt-3 text-3xl font-extrabold tracking-tight tabular-nums text-sunstone-navy">
             {kpis.room_utilization_pct}%
           </div>
           <p className="mt-1 text-xs text-slate-500">
-            Across {kpis.total_rooms} lecture halls, labs &amp; seminar hall
+            Across {kpis.total_rooms} lecture halls &amp; labs
           </p>
         </div>
 
         <div
-          className={`bg-white rounded-xl border border-slate-200 border-t-4 p-5 shadow-sm ${
+          className={`bg-white rounded-2xl border border-slate-200/90 border-t-4 p-5 shadow-xs hover:shadow-md transition-shadow ${
             zeroConflicts ? "border-t-emerald-500" : "border-t-rose-500"
           }`}
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
               Conflict Score
             </span>
             <div
-              className={`p-2 rounded-lg ${
+              className={`p-2.5 rounded-xl ${
                 zeroConflicts
-                  ? "bg-emerald-50 text-emerald-600"
-                  : "bg-rose-50 text-rose-600"
+                  ? "bg-emerald-50 text-emerald-600 border border-emerald-200"
+                  : "bg-rose-50 text-rose-600 border border-rose-200"
               }`}
             >
               {zeroConflicts ? (
-                <ShieldCheck className="w-5 h-5" />
+                <ShieldCheck className="w-4 h-4" />
               ) : (
-                <AlertCircle className="w-5 h-5" />
+                <AlertCircle className="w-4 h-4" />
               )}
             </div>
           </div>
           <div className="mt-3 flex items-center gap-2.5">
-            <span className="text-3xl font-bold text-sunstone-navy">
+            <span className="text-3xl font-extrabold tracking-tight tabular-nums text-sunstone-navy">
               {kpis.conflict_score}
             </span>
             <span
-              className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+              className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
                 zeroConflicts
                   ? "bg-emerald-100 text-emerald-800"
                   : "bg-rose-100 text-rose-800"

@@ -33,7 +33,7 @@ from .models import (
     SubstitutionRequest,
     TimeSlot,
 )
-from .presets import get_sunstone_preset
+from .presets import get_sunstone_kl_preset, get_sunstone_preset
 
 app = FastAPI(
     title="Sunstone Automated College Timetable & Resource Scheduling API",
@@ -241,6 +241,27 @@ def load_sunstone_preset(auto_generate: bool = True):
             "stats": stats,
         }
     return {"seeded": True, "entries": [], "unscheduled": [], "stats": None}
+
+
+@app.post("/api/preset/sunstone-kl")
+def load_sunstone_kl_preset(auto_generate: bool = True):
+    """One-Click 'Load Sunstone K & L Section Preset' endpoint for B.Tech III Sem K & L."""
+    preset = get_sunstone_kl_preset()
+    db.clear_all_and_seed(preset)
+
+    if auto_generate:
+        engine = _build_engine()
+        entries, unscheduled, stats = engine.generate()
+        db.replace_entries(entries)
+        db.set_last_stats(stats)
+        return {
+            "seeded": True,
+            "preset": "sunstone-kl",
+            "entries": entries,
+            "unscheduled": unscheduled,
+            "stats": stats,
+        }
+    return {"seeded": True, "preset": "sunstone-kl", "entries": [], "unscheduled": [], "stats": None}
 
 
 # ---------------- Resource CRUD ----------------

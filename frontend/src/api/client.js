@@ -74,6 +74,9 @@ export const api = {
   loadSunstonePreset: (autoGenerate = true) =>
     request(`/preset/sunstone?auto_generate=${autoGenerate}`, { method: "POST" }),
 
+  loadSunstoneKLPreset: (autoGenerate = true) =>
+    request(`/preset/sunstone-kl?auto_generate=${autoGenerate}`, { method: "POST" }),
+
   // Resource CRUD
   saveFaculty: (item) =>
     request("/faculty", { method: "POST", body: JSON.stringify(item) }),
