@@ -454,9 +454,14 @@ def parse_pdf_resource_rows(
 
     raw_lines = [ln for ln in extracted_text.splitlines() if not _is_noise_line(ln)]
     if not raw_lines:
+        # Even if lines only contained punctuation/short text, keep non-empty lines if any exist
+        raw_lines = [ln.strip() for ln in extracted_text.splitlines() if ln.strip()]
+    if not raw_lines:
         return {"rows": [], "detected_mapping": list(default_headers), "max_columns": 0}
 
     tokenized = [c for c in (_split_pdf_line(ln) for ln in raw_lines) if c]
+    if not tokenized:
+        tokenized = [[ln.strip()] for ln in raw_lines if ln.strip()]
 
     # Locate header row (at least 2 recognized column names, or 1 if single-column)
     header_idx = None
@@ -466,16 +471,28 @@ def parse_pdf_resource_rows(
         hits = sum(1 for k in norm_cells if k in aliases)
         if hits >= 2 or (len(cells) == 1 and norm_cells and norm_cells[0] in aliases):
             header_idx = idx
-            column_keys = [
-                aliases.get(k, default_headers[c_i] if c_i < len(default_headers) else "")
-                for c_i, k in enumerate(norm_cells)
-            ]
+            used_keys: set[str] = set()
+            mapped_cols: list[str] = []
+            for c_i, k in enumerate(norm_cells):
+                candidate = aliases.get(k, "")
+                if candidate and candidate not in used_keys:
+                    used_keys.add(candidate)
+                    mapped_cols.append(candidate)
+                else:
+                    fallback = default_headers[c_i] if c_i < len(default_headers) else ""
+                    if fallback and fallback not in used_keys:
+                        used_keys.add(fallback)
+                        mapped_cols.append(fallback)
+                    else:
+                        mapped_cols.append("")
+            column_keys = mapped_cols
             break
 
     data_rows = tokenized[header_idx + 1 :] if header_idx is not None else tokenized
 
-    # Fallback: if header row was found at the very end leaving 0 data rows, keep all lines
+    # Guarantee: if header detection consumed all rows, keep all tokenized lines
     if not data_rows and tokenized:
+        header_idx = None
         data_rows = tokenized
         column_keys = list(default_headers)
 
@@ -484,34 +501,49 @@ def parse_pdf_resource_rows(
         next_idx = len(column_keys)
         column_keys.append(default_headers[next_idx] if next_idx < len(default_headers) else "")
 
-    preview_rows: list[dict] = []
-    row_num = 0
-    for cells in data_rows:
-        if not cells:
-            continue
-        # Skip repeated header lines across multi-page PDFs
-        norm_cells = [_normalize_key(c) for c in cells]
-        if header_idx is not None and sum(1 for k in norm_cells if k in aliases) >= 2:
-            continue
+    def _build_rows(rows_to_convert: list[list[str]], skip_repeated_headers: bool) -> list[dict]:
+        built: list[dict] = []
+        row_num = 0
+        for cells in rows_to_convert:
+            if not cells:
+                continue
+            if skip_repeated_headers and header_idx is not None:
+                norm_cells = [_normalize_key(c) for c in cells]
+                # Only skip an exact repeated header row (most cells match alias keys)
+                if len(norm_cells) >= 2 and all(k in aliases for k in norm_cells):
+                    continue
 
-        row_num += 1
-        record: dict[str, str] = {}
-        for col_idx, key in enumerate(column_keys):
-            if key and col_idx < len(cells):
-                record[key] = cells[col_idx]
+            row_num += 1
+            record: dict[str, str] = {}
+            for col_idx, key in enumerate(column_keys):
+                if key and col_idx < len(cells):
+                    record[key] = cells[col_idx]
 
-        record = _apply_unstructured_heuristics(cells, record, resource_type)
-        errors = _validate_record(record, resource_type)
+            # Ensure at least the raw first cell populates `name` if mapping left `name` blank
+            if not str(record.get("name") or "").strip() and cells:
+                record["name"] = cells[0]
 
-        preview_rows.append(
-            {
-                "rowNumber": row_num,
-                "raw_cells": cells,
-                "record": record,
-                "valid": len(errors) == 0,
-                "errors": errors,
-            }
-        )
+            record = _apply_unstructured_heuristics(cells, record, resource_type)
+            errors = _validate_record(record, resource_type)
+
+            built.append(
+                {
+                    "rowNumber": row_num,
+                    "raw_cells": cells,
+                    "record": record,
+                    "valid": len(errors) == 0,
+                    "errors": errors,
+                }
+            )
+        return built
+
+    preview_rows = _build_rows(data_rows, skip_repeated_headers=True)
+
+    # Safety net: if non-empty text somehow filtered down to 0 rows, convert all tokenized lines
+    if not preview_rows and tokenized:
+        column_keys = list(default_headers)
+        max_columns = max((len(r) for r in tokenized), default=1)
+        preview_rows = _build_rows(tokenized, skip_repeated_headers=False)
 
     return {
         "rows": preview_rows,

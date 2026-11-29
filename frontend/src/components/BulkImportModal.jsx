@@ -243,6 +243,125 @@ function parseTabularText(rawText, resourceType) {
   });
 }
 
+function splitFlexiblePdfLine(line) {
+  const stripped = line
+    .trim()
+    .replace(/^(?:[\u2022\u2023\u25E6\-*]+|\d+[.)])\s+/, "");
+  if (!stripped) return [];
+  if (stripped.includes("\t")) {
+    return stripped
+      .split("\t")
+      .map((c) => c.trim())
+      .filter(Boolean);
+  }
+  if (stripped.includes("|")) {
+    return stripped
+      .split("|")
+      .map((c) => c.trim())
+      .filter(Boolean);
+  }
+  if (stripped.includes(",") && !/\s{3,}/.test(stripped)) {
+    const csvCells = parseDelimitedLine(stripped, ",");
+    if (csvCells.length >= 2) return csvCells;
+  }
+  const multiSpace = stripped
+    .split(/\s{2,}/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+  if (multiSpace.length >= 2) return multiSpace;
+  const dashParts = stripped
+    .split(/\s+[-\u2013\u2014]\s+/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+  if (dashParts.length >= 2) return dashParts;
+  return [stripped];
+}
+
+function parseFlexibleRawText(rawText, resourceType) {
+  const schema = RESOURCE_SCHEMAS[resourceType];
+  const lines = (rawText || "")
+    .replace(/^\uFEFF/, "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) {
+    return { rows: [], detected_mapping: [], max_columns: 0 };
+  }
+
+  const tokenized = lines
+    .map(splitFlexiblePdfLine)
+    .filter((cells) => cells.length > 0);
+  if (tokenized.length === 0) {
+    return { rows: [], detected_mapping: [], max_columns: 0 };
+  }
+
+  let headerIdx = null;
+  let columnKeys = [...schema.headers];
+  for (let i = 0; i < Math.min(8, tokenized.length); i++) {
+    const norm = tokenized[i].map((c) =>
+      c.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "")
+    );
+    const hits = norm.filter((k) => schema.aliases[k]).length;
+    if (hits >= 2 || (tokenized[i].length === 1 && schema.aliases[norm[0]])) {
+      headerIdx = i;
+      const usedKeys = new Set();
+      columnKeys = norm.map((k, idx) => {
+        const candidate = schema.aliases[k] || "";
+        if (candidate && !usedKeys.has(candidate)) {
+          usedKeys.add(candidate);
+          return candidate;
+        }
+        const fallback = schema.headers[idx] || "";
+        if (fallback && !usedKeys.has(fallback)) {
+          usedKeys.add(fallback);
+          return fallback;
+        }
+        return "";
+      });
+      break;
+    }
+  }
+
+  let dataRows = headerIdx !== null ? tokenized.slice(headerIdx + 1) : tokenized;
+  if (dataRows.length === 0) {
+    dataRows = tokenized;
+    columnKeys = [...schema.headers];
+  }
+
+  const maxColumns = Math.max(...dataRows.map((r) => r.length), 1);
+  while (columnKeys.length < maxColumns) {
+    const nextIdx = columnKeys.length;
+    columnKeys.push(schema.headers[nextIdx] || "");
+  }
+
+  const rows = dataRows.map((cells, idx) => {
+    const record = {};
+    columnKeys.forEach((key, colIdx) => {
+      if (key && cells[colIdx] !== undefined) {
+        record[key] = cells[colIdx];
+      }
+    });
+    if (!String(record.name || "").trim() && cells[0]) {
+      record.name = cells[0];
+    }
+    const errors = validateRecord(record, resourceType);
+    return {
+      id: `raw-${idx}-${Date.now()}`,
+      rowNumber: idx + 1,
+      raw_cells: cells,
+      record,
+      valid: errors.length === 0,
+      errors,
+    };
+  });
+
+  return {
+    rows,
+    detected_mapping: columnKeys.slice(0, maxColumns),
+    max_columns: maxColumns,
+  };
+}
+
 function escapeCsvCell(value) {
   const str = String(value ?? "");
   if (str.includes(",") || str.includes('"') || str.includes("\n")) {
@@ -333,11 +452,22 @@ export default function BulkImportModal({
     setOcrAvailable(true);
     try {
       const res = await api.parsePdfResources(file, targetType);
-      const rows = (res.rows || []).map((r, idx) => ({
+      const rawText = res.raw_text ?? res.extracted_text ?? "";
+      let rows = (res.rows || []).map((r, idx) => ({
         ...r,
         id: `pdf-${idx}-${Date.now()}`,
       }));
-      const rawText = res.raw_text ?? res.extracted_text ?? "";
+      let detectedMapping = res.detected_mapping || [];
+      let maxCols = res.max_columns || 0;
+
+      // Client-side guarantee: if raw_text has readable lines, never drop to 0 preview rows
+      if (rows.length === 0 && rawText.trim()) {
+        const fallbackParsed = parseFlexibleRawText(rawText, targetType);
+        rows = fallbackParsed.rows;
+        detectedMapping = fallbackParsed.detected_mapping;
+        maxCols = fallbackParsed.max_columns;
+      }
+
       setEditableRows(rows);
       setPdfExtractedText(rawText);
       setPdfPages(res.pages || 1);
@@ -345,17 +475,17 @@ export default function BulkImportModal({
       setOcrUsed(Boolean(res.ocr_used));
       setOcrError(res.ocr_error || "");
       setPdfMessage(res.message || "");
-      setColumnMapping(res.detected_mapping || []);
-      setMaxPdfColumns(res.max_columns || 0);
+      setColumnMapping(detectedMapping);
+      setMaxPdfColumns(maxCols);
 
       if (res.ocr_error) {
-        setShowRawPdfText(Boolean(rawText));
+        setShowRawPdfText(true);
         notify?.(res.ocr_error, "error");
       } else if (rows.length === 0) {
         setShowRawPdfText(true);
         notify?.(
           res.message ||
-            "No readable rows parsed from this PDF. Inspect Raw Extracted Text or add rows manually.",
+            "No readable rows parsed from this PDF. Edit Raw Extracted Text below or add rows manually.",
           "error"
         );
       } else {
@@ -374,6 +504,7 @@ export default function BulkImportModal({
       setOcrUsed(false);
       setOcrError(err.message || "Failed to parse PDF.");
       setPdfMessage(err.message || "Failed to parse PDF.");
+      setShowRawPdfText(true);
       setColumnMapping([]);
       setMaxPdfColumns(0);
       notify?.(err.message, "error");
@@ -494,6 +625,21 @@ export default function BulkImportModal({
   function handleMovePdfTextToPaste() {
     setPasteText(pdfExtractedText);
     setImportTab("paste");
+  }
+
+  function handleApplyRawTextToPreview() {
+    if (!pdfExtractedText.trim()) {
+      notify?.("Enter or paste raw text lines first before parsing.", "error");
+      return;
+    }
+    const parsed = parseFlexibleRawText(pdfExtractedText, resourceType);
+    setEditableRows(parsed.rows);
+    setColumnMapping(parsed.detected_mapping);
+    setMaxPdfColumns(parsed.max_columns);
+    notify?.(
+      `Parsed ${parsed.rows.length} editable preview row(s) from raw text.`,
+      "success"
+    );
   }
 
   function handleLoadSamplePaste() {
@@ -782,14 +928,32 @@ export default function BulkImportModal({
                       </div>
                     </div>
 
-                    {(showRawPdfText || (pdfExtractedText && editableRows.length === 0)) && (
-                      <div className="space-y-1">
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                          Raw Extracted Text
+                    {(showRawPdfText ||
+                      Boolean(ocrError) ||
+                      (pdfExtractedText && editableRows.length === 0)) && (
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                            Raw Extracted Text (Editable — paste or edit lines directly here if OCR is unavailable)
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleApplyRawTextToPreview}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sunstone-navy hover:bg-sunstone-navy-light text-sunstone-gold text-[11px] font-bold transition"
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            Parse Raw Text into Preview
+                          </button>
                         </div>
-                        <pre className="max-h-44 overflow-auto rounded-lg bg-white border border-slate-200 p-2.5 text-[11px] font-mono text-slate-800 whitespace-pre-wrap">
-                          {pdfExtractedText || "(No raw text was extracted from this PDF.)"}
-                        </pre>
+                        <textarea
+                          rows={5}
+                          value={pdfExtractedText}
+                          onChange={(e) => setPdfExtractedText(e.target.value)}
+                          placeholder={`Raw PDF text appears here. If OCR failed on server, paste lines directly here (comma, tab, pipe, or multi-space separated) and click "Parse Raw Text into Preview":\n${schema.sampleRows
+                            .map((r) => r.join("  "))
+                            .join("\n")}`}
+                          className="w-full rounded-lg bg-white border border-slate-300 focus:border-sunstone-gold focus:outline-none p-2.5 text-[11px] font-mono text-slate-800"
+                        />
                       </div>
                     )}
                   </div>

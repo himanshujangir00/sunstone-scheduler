@@ -472,3 +472,20 @@ def test_scanned_pdf_when_optional_ocr_missing(monkeypatch):
     assert data["rows"] == []
     assert "raw_text" in data
     assert "unavailable" in data["message"].lower()
+
+
+def test_non_empty_pdf_text_never_drops_to_zero_rows():
+    from app.pdf_parser import parse_pdf_resource_rows
+
+    # Even if lines contain header/alias words or single-line items, non-empty text yields rows
+    res1 = parse_pdf_resource_rows("Name  Department  Email", "faculty")
+    assert len(res1["rows"]) == 1
+    assert res1["rows"][0]["record"]["name"] == "Name"
+
+    res2 = parse_pdf_resource_rows(
+        "Name  Room  Capacity\nLH-101  Room  60\nApple Mac Lab  Lab  60",
+        "rooms",
+    )
+    assert len(res2["rows"]) == 2
+    assert res2["rows"][0]["record"]["name"] == "LH-101"
+    assert res2["rows"][1]["record"]["name"] == "Apple Mac Lab"
