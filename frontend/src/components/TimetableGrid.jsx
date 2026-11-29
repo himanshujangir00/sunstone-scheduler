@@ -51,7 +51,11 @@ function ClassCard({ entry, maps, isDragging = false, isContinuation = false }) 
             {entry.is_lab && (
               <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 text-[9px] font-bold">
                 <FlaskConical className="w-2.5 h-2.5" />
-                {isContinuation ? "Lab Pt 2/2" : "2-hr Lab"}
+                {isContinuation
+                  ? "Lab Pt 2/2"
+                  : entry.end_slot_id
+                  ? `2-hr Lab (${entry.slot_id}–${entry.end_slot_id})`
+                  : "2-hr Lab"}
               </span>
             )}
             {entry.is_substituted && (
@@ -403,7 +407,7 @@ export default function TimetableGrid({ state, onRefresh, onOpenQrModal, notify 
         </div>
       )}
 
-      {/* Interactive DnD Timetable Grid */}
+      {/* Interactive Transposed DnD Timetable Grid (Days = Rows, Time Slots = Columns) */}
       <DndContext
         sensors={sensors}
         onDragStart={handleDragStart}
@@ -414,89 +418,95 @@ export default function TimetableGrid({ state, onRefresh, onOpenQrModal, notify 
           <table className="w-full border-collapse">
             <thead>
               <tr className="bg-sunstone-navy text-white text-xs">
-                <th className="p-3 text-left font-semibold w-36 border-r border-sunstone-navy-light text-sunstone-gold">
-                  Time Slot
+                <th className="p-3 text-left font-semibold w-24 sticky left-0 z-20 bg-sunstone-navy border-r border-sunstone-navy-light text-sunstone-gold">
+                  Day
                 </th>
-                {days.map((d) => (
+                {slots.map((slot) => (
                   <th
-                    key={d}
-                    className="p-3 text-center font-semibold border-r border-sunstone-navy-light last:border-r-0"
+                    key={slot.id}
+                    className={`p-2.5 text-center font-semibold border-r border-sunstone-navy-light last:border-r-0 ${
+                      slot.is_break
+                        ? "bg-amber-900/80 text-amber-200 min-w-[78px]"
+                        : "min-w-[165px]"
+                    }`}
                   >
-                    {d}
+                    <div className={slot.is_break ? "text-amber-200" : "text-sunstone-gold"}>
+                      {slot.id}
+                    </div>
+                    <div className="text-[11px] font-normal text-slate-200 mt-0.5 whitespace-nowrap">
+                      {slot.is_break ? `${slot.start_time} - ${slot.end_time}` : slot.label}
+                    </div>
                   </th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {slots.map((slot) => {
-                if (slot.is_break) {
-                  return (
-                    <tr key={slot.id} className="bg-amber-50/80 border-y border-amber-200">
-                      <td className="p-2.5 text-xs font-bold text-amber-900 border-r border-amber-200 whitespace-nowrap">
-                        {slot.label}
-                      </td>
-                      <td
-                        colSpan={days.length}
-                        className="p-2.5 text-center text-xs font-semibold text-amber-800"
-                      >
-                        <span className="inline-flex items-center gap-1.5">
-                          <Coffee className="w-3.5 h-3.5" />
-                          Campus Lunch Break — Blocked from Lecture & Lab Allocation
-                        </span>
-                      </td>
-                    </tr>
-                  );
-                }
-
-                return (
-                  <tr key={slot.id}>
-                    <td className="p-3 bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700 whitespace-nowrap align-top">
-                      <div>{slot.id}</div>
-                      <div className="text-[11px] font-medium text-slate-500 mt-0.5">
-                        {slot.label}
-                      </div>
-                    </td>
-                    {days.map((day) => {
-                      const cellKey = `${day}:${slot.id}`;
-                      const cellStarts = filteredEntries.filter(
-                        (e) => e.day === day && e.slot_id === slot.id
-                      );
-                      const cellContinuations = filteredEntries.filter(
-                        (e) =>
-                          e.day === day &&
-                          e.end_slot_id === slot.id &&
-                          e.slot_id !== slot.id
-                      );
-
+              {days.map((day, dayIdx) => (
+                <tr key={day} className="hover:bg-slate-50/40">
+                  <td className="p-3 bg-slate-50 border border-slate-200 text-xs font-extrabold text-sunstone-navy whitespace-nowrap align-middle sticky left-0 z-10">
+                    {day}
+                  </td>
+                  {slots.map((slot) => {
+                    if (slot.is_break) {
+                      if (dayIdx > 0) return null;
                       return (
-                        <DroppableSlotCell
-                          key={cellKey}
-                          day={day}
-                          slotId={slot.id}
-                          slotStatus={slotValidationMap[cellKey]}
-                          isDraggingActive={Boolean(activeEntry)}
+                        <td
+                          key={`${day}:${slot.id}`}
+                          rowSpan={days.length}
+                          className="p-2 bg-amber-50/90 border border-amber-200 text-center align-middle"
                         >
-                          {cellStarts.map((entry) => (
-                            <DraggableClassCard
-                              key={entry.id}
-                              entry={entry}
-                              maps={maps}
-                            />
-                          ))}
-                          {cellContinuations.map((entry) => (
-                            <ClassCard
-                              key={`${entry.id}-cont`}
-                              entry={entry}
-                              maps={maps}
-                              isContinuation
-                            />
-                          ))}
-                        </DroppableSlotCell>
+                          <div className="flex flex-col items-center justify-center gap-2 text-amber-800">
+                            <Coffee className="w-4 h-4 text-sunstone-gold-hover shrink-0" />
+                            <span
+                              className="text-[11px] font-bold tracking-widest uppercase whitespace-nowrap"
+                              style={{ writingMode: "vertical-rl", transform: "rotate(180deg)" }}
+                            >
+                              Campus Lunch Break
+                            </span>
+                          </div>
+                        </td>
                       );
-                    })}
-                  </tr>
-                );
-              })}
+                    }
+
+                    const cellKey = `${day}:${slot.id}`;
+                    const cellStarts = filteredEntries.filter(
+                      (e) => e.day === day && e.slot_id === slot.id
+                    );
+                    const cellContinuations = filteredEntries.filter(
+                      (e) =>
+                        e.day === day &&
+                        e.end_slot_id === slot.id &&
+                        e.slot_id !== slot.id
+                    );
+
+                    return (
+                      <DroppableSlotCell
+                        key={cellKey}
+                        day={day}
+                        slotId={slot.id}
+                        slotStatus={slotValidationMap[cellKey]}
+                        isDraggingActive={Boolean(activeEntry)}
+                      >
+                        {cellStarts.map((entry) => (
+                          <DraggableClassCard
+                            key={entry.id}
+                            entry={entry}
+                            maps={maps}
+                          />
+                        ))}
+                        {cellContinuations.map((entry) => (
+                          <ClassCard
+                            key={`${entry.id}-cont`}
+                            entry={entry}
+                            maps={maps}
+                            isContinuation
+                          />
+                        ))}
+                      </DroppableSlotCell>
+                    );
+                  })}
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>

@@ -26,14 +26,14 @@ function getEntriesForCell(entries, day, slotId) {
 export function exportTimetablePDF({ entries, days, slots, maps, filterLabel }) {
   const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
 
-  doc.setFillColor(30, 27, 75);
+  doc.setFillColor(11, 25, 44);
   doc.rect(0, 0, doc.internal.pageSize.getWidth(), 56, "F");
 
   doc.setTextColor(255, 255, 255);
   doc.setFontSize(16);
   doc.text("Sunstone Campus — Automated Timetable", 32, 28);
   doc.setFontSize(10);
-  doc.setTextColor(199, 210, 254);
+  doc.setTextColor(245, 158, 11);
   doc.text(
     `View: ${filterLabel}  |  Generated: ${new Date().toLocaleString()}  |  Total Classes: ${entries.length}`,
     32,
@@ -41,22 +41,15 @@ export function exportTimetablePDF({ entries, days, slots, maps, filterLabel }) 
   );
 
   const sortedSlots = [...slots].sort((a, b) => a.order - b.order);
-  const head = [["Time Slot", ...days]];
-  const body = sortedSlots.map((slot) => {
-    if (slot.is_break) {
-      return [
-        slot.label,
-        ...days.map(() => "LUNCH BREAK"),
-      ];
-    }
-    return [
-      slot.label,
-      ...days.map((day) => {
-        const cellEntries = getEntriesForCell(entries, day, slot.id);
-        return cellEntries.length ? formatCellLines(cellEntries, maps) : "—";
-      }),
-    ];
-  });
+  const head = [["Day", ...sortedSlots.map((s) => `${s.id}\n${s.label}`)]];
+  const body = days.map((day) => [
+    day,
+    ...sortedSlots.map((slot) => {
+      if (slot.is_break) return "LUNCH BREAK";
+      const cellEntries = getEntriesForCell(entries, day, slot.id);
+      return cellEntries.length ? formatCellLines(cellEntries, maps) : "—";
+    }),
+  ]);
 
   autoTable(doc, {
     head,
@@ -64,24 +57,28 @@ export function exportTimetablePDF({ entries, days, slots, maps, filterLabel }) 
     startY: 70,
     theme: "grid",
     styles: {
-      fontSize: 7.5,
-      cellPadding: 5,
+      fontSize: 7,
+      cellPadding: 4.5,
       valign: "middle",
       overflow: "linebreak",
       lineColor: [226, 232, 240],
       lineWidth: 0.6,
     },
     headStyles: {
-      fillColor: [67, 56, 202],
-      textColor: [255, 255, 255],
+      fillColor: [11, 25, 44],
+      textColor: [245, 158, 11],
       fontStyle: "bold",
       halign: "center",
     },
     columnStyles: {
-      0: { cellWidth: 85, fontStyle: "bold", fillColor: [248, 250, 252] },
+      0: { cellWidth: 46, fontStyle: "bold", fillColor: [248, 250, 252], halign: "center" },
     },
     didParseCell(data) {
-      if (data.section === "body" && data.row.raw[1] === "LUNCH BREAK" && data.column.index > 0) {
+      if (
+        data.section === "body" &&
+        data.column.index > 0 &&
+        data.cell.raw === "LUNCH BREAK"
+      ) {
         data.cell.styles.fillColor = [254, 243, 199];
         data.cell.styles.textColor = [146, 64, 14];
         data.cell.styles.halign = "center";
@@ -98,22 +95,23 @@ export function exportTimetableExcel({ entries, days, slots, maps, filterLabel }
   const wb = XLSX.utils.book_new();
   const sortedSlots = [...slots].sort((a, b) => a.order - b.order);
 
-  // Sheet 1: Visual Timetable Grid
-  const gridRows = sortedSlots.map((slot) => {
-    const row = { "Time Slot": slot.label };
-    days.forEach((day) => {
+  // Sheet 1: Visual Transposed Timetable Grid (Days as rows, Time Slots as columns)
+  const gridRows = days.map((day) => {
+    const row = { Day: day };
+    sortedSlots.forEach((slot) => {
+      const colKey = `${slot.id} (${slot.label})`;
       if (slot.is_break) {
-        row[day] = "LUNCH BREAK";
+        row[colKey] = "LUNCH BREAK";
       } else {
         const cellEntries = getEntriesForCell(entries, day, slot.id);
-        row[day] = cellEntries.length ? formatCellLines(cellEntries, maps) : "";
+        row[colKey] = cellEntries.length ? formatCellLines(cellEntries, maps) : "";
       }
     });
     return row;
   });
 
   const wsGrid = XLSX.utils.json_to_sheet(gridRows);
-  wsGrid["!cols"] = [{ wch: 20 }, ...days.map(() => ({ wch: 30 }))];
+  wsGrid["!cols"] = [{ wch: 10 }, ...sortedSlots.map(() => ({ wch: 28 }))];
   XLSX.utils.book_append_sheet(wb, wsGrid, "Timetable Grid");
 
   // Sheet 2: Detailed Session List

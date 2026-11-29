@@ -24,7 +24,7 @@ function toMinutes(hhmm) {
   return h * 60 + m;
 }
 
-function ReadOnlyClassCard({ entry, maps, isContinuation = false }) {
+function ReadOnlyClassCard({ entry, maps, isContinuation = false, isSpanned = false }) {
   const subj = maps.subjects[entry.subject_id];
   const fac = maps.faculty[entry.faculty_id];
   const batch = maps.batches[entry.batch_id];
@@ -33,39 +33,45 @@ function ReadOnlyClassCard({ entry, maps, isContinuation = false }) {
 
   return (
     <div
-      className={`rounded-xl border p-3 transition-all ${
+      className={`rounded-xl border p-3 transition-all h-full flex flex-col justify-between ${
         entry.is_lab
-          ? "bg-teal-50/50 border-teal-200"
+          ? "bg-teal-50/60 border-teal-200"
           : "bg-white border-slate-200"
       } ${isContinuation ? "border-dashed opacity-85" : "shadow-xs"}`}
       style={{ borderLeftWidth: "4px", borderLeftColor: accent }}
     >
-      <div className="flex items-center justify-between gap-1.5 flex-wrap">
-        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-          {subj?.code || entry.subject_id}
-        </span>
-        <div className="flex items-center gap-1">
-          {entry.is_lab ? (
-            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-teal-100 text-teal-900 text-[9px] font-bold">
-              <FlaskConical className="w-2.5 h-2.5" />
-              {isContinuation ? "Lab Pt 2/2" : "2-hr Lab"}
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[9px] font-semibold">
-              <BookOpen className="w-2.5 h-2.5" />
-              Theory
-            </span>
-          )}
-          {entry.is_substituted && (
-            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[9px] font-bold">
-              Substituted
-            </span>
-          )}
+      <div>
+        <div className="flex items-center justify-between gap-1.5 flex-wrap">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+            {subj?.code || entry.subject_id}
+          </span>
+          <div className="flex items-center gap-1">
+            {entry.is_lab ? (
+              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-teal-100 text-teal-900 text-[9px] font-bold">
+                <FlaskConical className="w-2.5 h-2.5" />
+                {isSpanned && entry.end_slot_id
+                  ? `2-hr Lab (${entry.slot_id}–${entry.end_slot_id})`
+                  : isContinuation
+                  ? "Lab Pt 2/2"
+                  : "2-hr Lab"}
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[9px] font-semibold">
+                <BookOpen className="w-2.5 h-2.5" />
+                Theory
+              </span>
+            )}
+            {entry.is_substituted && (
+              <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[9px] font-bold">
+                Substituted
+              </span>
+            )}
+          </div>
         </div>
-      </div>
 
-      <div className="font-bold text-xs text-sunstone-navy mt-1 leading-snug">
-        {subj?.name || entry.subject_id}
+        <div className="font-bold text-xs text-sunstone-navy mt-1 leading-snug">
+          {subj?.name || entry.subject_id}
+        </div>
       </div>
 
       <div className="mt-2 space-y-1 text-[11px] text-slate-600">
@@ -475,61 +481,86 @@ export default function StudentPortalView({
         </div>
       </div>
 
-      {/* Read-Only Weekly Timetable Grid */}
+      {/* Read-Only Transposed Weekly Timetable Grid (Days = Rows, Time Slots = Columns) */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-x-auto">
         <table className="w-full border-collapse">
           <thead>
             <tr className="bg-sunstone-navy text-white text-xs">
-              <th className="p-3 text-left font-semibold w-36 border-r border-sunstone-navy-light text-sunstone-gold">
-                Time Slot
+              <th className="p-3 text-left font-semibold w-28 sticky left-0 z-20 bg-sunstone-navy border-r border-sunstone-navy-light text-sunstone-gold">
+                Day
               </th>
-              {days.map((d) => (
+              {slots.map((slot) => (
                 <th
-                  key={d}
-                  className={`p-3 text-center font-semibold border-r border-sunstone-navy-light last:border-r-0 ${
-                    d === todayBanner.activeDay ? "bg-sunstone-navy-light text-sunstone-gold" : ""
+                  key={slot.id}
+                  className={`p-2.5 text-center font-semibold border-r border-sunstone-navy-light last:border-r-0 ${
+                    slot.is_break
+                      ? "bg-amber-900/80 text-amber-200 min-w-[78px]"
+                      : "min-w-[165px]"
                   }`}
                 >
-                  {d}
-                  {d === todayBanner.activeDay && !todayBanner.isSundayFallback && (
-                    <span className="ml-1.5 px-1.5 py-0.5 rounded bg-sunstone-gold text-sunstone-navy text-[9px] font-extrabold">
-                      TODAY
-                    </span>
-                  )}
+                  <div className={slot.is_break ? "text-amber-200" : "text-sunstone-gold"}>
+                    {slot.id}
+                  </div>
+                  <div className="text-[11px] font-normal text-slate-200 mt-0.5 whitespace-nowrap">
+                    {slot.is_break ? `${slot.start_time} - ${slot.end_time}` : slot.label}
+                  </div>
                 </th>
               ))}
             </tr>
           </thead>
           <tbody>
-            {slots.map((slot) => {
-              if (slot.is_break) {
-                return (
-                  <tr key={slot.id} className="bg-amber-50/80 border-y border-amber-200">
-                    <td className="p-2.5 text-xs font-bold text-amber-900 border-r border-amber-200 whitespace-nowrap">
-                      {slot.label}
-                    </td>
-                    <td
-                      colSpan={days.length}
-                      className="p-2.5 text-center text-xs font-semibold text-amber-800"
-                    >
-                      <span className="inline-flex items-center gap-1.5">
-                        <Coffee className="w-3.5 h-3.5" />
-                        Campus Lunch Break
-                      </span>
-                    </td>
-                  </tr>
-                );
-              }
+            {days.map((day, dayIdx) => {
+              const isTodayRow =
+                day === todayBanner.activeDay && !todayBanner.isSundayFallback;
+              const skippedSlotIds = new Set();
 
               return (
-                <tr key={slot.id}>
-                  <td className="p-3 bg-slate-50 border border-slate-200 text-xs font-bold text-sunstone-navy whitespace-nowrap align-top">
-                    <div>{slot.id}</div>
-                    <div className="text-[11px] font-medium text-slate-500 mt-0.5">
-                      {slot.label}
+                <tr
+                  key={day}
+                  className={isTodayRow ? "bg-amber-50/35" : "hover:bg-slate-50/40"}
+                >
+                  <td
+                    className={`p-3 border border-slate-200 text-xs font-extrabold whitespace-nowrap align-middle sticky left-0 z-10 ${
+                      isTodayRow
+                        ? "bg-amber-100 text-sunstone-navy border-l-4 border-l-sunstone-gold"
+                        : "bg-slate-50 text-sunstone-navy"
+                    }`}
+                  >
+                    <div className="flex flex-col gap-1">
+                      <span>{day}</span>
+                      {isTodayRow && (
+                        <span className="inline-block w-fit px-1.5 py-0.5 rounded bg-sunstone-navy text-sunstone-gold text-[9px] font-extrabold">
+                          TODAY
+                        </span>
+                      )}
                     </div>
                   </td>
-                  {days.map((day) => {
+                  {slots.map((slot, slotIdx) => {
+                    if (slot.is_break) {
+                      if (dayIdx > 0) return null;
+                      return (
+                        <td
+                          key={`${day}:${slot.id}`}
+                          rowSpan={days.length}
+                          className="p-2 bg-amber-50/90 border border-amber-200 text-center align-middle"
+                        >
+                          <div className="flex flex-col items-center justify-center gap-2 text-amber-800">
+                            <Coffee className="w-4 h-4 text-sunstone-gold-hover shrink-0" />
+                            <span
+                              className="text-[11px] font-bold tracking-widest uppercase whitespace-nowrap"
+                              style={{ writingMode: "vertical-rl", transform: "rotate(180deg)" }}
+                            >
+                              Campus Lunch Break
+                            </span>
+                          </div>
+                        </td>
+                      );
+                    }
+
+                    if (skippedSlotIds.has(slot.id)) {
+                      return null;
+                    }
+
                     const starts = visibleEntries.filter(
                       (e) => e.day === day && e.slot_id === slot.id
                     );
@@ -539,22 +570,42 @@ export default function StudentPortalView({
                         e.end_slot_id === slot.id &&
                         e.slot_id !== slot.id
                     );
-                    const isTodayCol =
-                      day === todayBanner.activeDay && !todayBanner.isSundayFallback;
+
+                    // Span 2 columns horizontally when a single 2-hour continuous Lab occupies slot and nextSlot cleanly
+                    const nextSlot = slots[slotIdx + 1];
+                    const canSpanLab =
+                      starts.length === 1 &&
+                      continuations.length === 0 &&
+                      starts[0].is_lab &&
+                      nextSlot &&
+                      !nextSlot.is_break &&
+                      starts[0].end_slot_id === nextSlot.id &&
+                      visibleEntries.filter(
+                        (e) =>
+                          e.day === day &&
+                          (e.slot_id === nextSlot.id ||
+                            (e.end_slot_id === nextSlot.id && e.id !== starts[0].id))
+                      ).length === 0;
+
+                    if (canSpanLab) {
+                      skippedSlotIds.add(nextSlot.id);
+                    }
 
                     return (
                       <td
                         key={`${day}:${slot.id}`}
+                        colSpan={canSpanLab ? 2 : 1}
                         className={`p-1.5 align-top border border-slate-200 min-w-[165px] h-[104px] ${
-                          isTodayCol ? "bg-amber-50/25" : "bg-white"
+                          isTodayRow ? "bg-amber-50/25" : "bg-white"
                         }`}
                       >
-                        <div className="space-y-1.5">
+                        <div className="space-y-1.5 h-full">
                           {starts.map((entry) => (
                             <ReadOnlyClassCard
                               key={entry.id}
                               entry={entry}
                               maps={maps}
+                              isSpanned={canSpanLab}
                             />
                           ))}
                           {continuations.map((entry) => (
